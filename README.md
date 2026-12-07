@@ -1,18 +1,22 @@
 # nyx-rust
 
-Portable Rust CLI for lossless FASTQ compression (self-use format, **not** compatible with upstream OpenZL/NYX `.nyx`).
+Portable Rust CLI for lossless FASTQ compression. It writes streaming NYXFQ v2
+archives and reads both NYXFQ v1 and v2. OpenZL `.nyx` archives use the upstream
+NYX tool.
 
-Inspired by:
-- https://pmc.ncbi.nlm.nih.gov/articles/PMC13648360/
-- https://github.com/Georgakopoulos-Soares-lab/compression/
+Inspired by the [NYX paper](https://pmc.ncbi.nlm.nih.gov/articles/PMC13648360/)
+and the [upstream implementation](https://github.com/Georgakopoulos-Soares-lab/compression/).
 
 ## What it does
 
-- `compress`: `.fastq` / `.fq` / `.fastq.gz` / `.fq.gz` → `.nyxfq`
-- `decompress`: `.nyxfq` → plain FASTQ (not original `.gz` bytes)
-- `test`: compress → decompress → byte-compare against gunzipped input
+- `compress` reads plain FASTQ, gzip, or BGZF and writes `.nyxfq`.
+- `decompress` writes plain FASTQ or gzip-compressed FASTQ.
+- `test` compares the restored FASTQ byte for byte against the decoded input.
 
-Compression strategy: split FASTQ into ID/SEQ/PLUS/QUAL streams, then zstd (default level 19).
+Compression splits four-line FASTQ records into ID, sequence, plus, and quality
+streams. It packs common sequence and quality patterns before zstd compression
+and processes independent blocks in parallel. Compression and decompression both
+stream through bounded batches directly to the destination.
 
 ## Portable binary
 
@@ -34,21 +38,36 @@ mkdir -p dist
 cp target/x86_64-unknown-linux-musl/release/nyx dist/nyx-x86_64-linux
 ```
 
-## Usage (`nyx-rust`)
+## Usage
 
 ```bash
-./target/release/nyx compress   reads.fq.gz [out.nyxfq]   # default out: reads.fq.nyxfq
-./target/release/nyx decompress archive.nyxfq [out.fq]
-./target/release/nyx test       reads.fq.gz
+cargo build --release
+nyx=./target/release/nyx
 
-# options
-./target/release/nyx compress reads.fq.gz --level 19 --block-records 50000 --force
+"$nyx" compress reads.fq.gz                  # writes reads.fq.nyxfq
+"$nyx" decompress reads.fq.nyxfq restored.fq.gz
+"$nyx" decompress reads.fq.nyxfq reads.fq
+"$nyx" test reads.fq.gz
+
+# Use - for stdin or stdout. Gzip input is recognized by its header.
+cat reads.fq.gz | "$nyx" compress - - > reads.fq.nyxfq
+cat reads.fq.nyxfq | "$nyx" decompress --gzip - - > restored.fq.gz
+cat reads.fq.gz | "$nyx" compress - - | "$nyx" decompress --gzip - - > restored.fq.gz
 ```
+
+A `.gz` output name selects gzip automatically. Use `--gzip` to request gzip on
+stdout or with another output name. The output uses concatenated gzip members.
+After gzip decoding, it contains exactly the original FASTQ bytes. The gzip
+container is created afresh with `--gzip-level` (default 5).
+
+Both commands accept `--threads` and an approximate `--max-mem-mb` worker budget
+(default 1024 MiB). Compression defaults to zstd `--level 15` and at most
+`--block-records 50000` per block. Individual very large records can exceed the
+block memory target. Use `--force` to overwrite an existing destination.
 
 ## Usage (upstream NYX / FASTQ)
 
-Compress FASTQ with OpenZL-backed `~/software/nyx` (output `.nyx`, **not**
-compatible with this repo’s `.nyxfq`):
+The OpenZL-backed `~/software/nyx` writes upstream `.nyx` archives.
 
 ```bash
 # compress: .fastq / .fq / .fastq.gz / .fq.gz -> .nyx
@@ -58,24 +77,34 @@ compatible with this repo’s `.nyxfq`):
 ~/software/nyx compress data/M3_R1.fq.gz --threads 8 --max-mem-mb 500
 
 # decompress / inspect / test
-~/software/nyx decompress data/M3_R1.fq.nyx [out.fq]     # plain FASTQ, not .gz
+~/software/nyx decompress data/M3_R1.fq.nyx [out.fq]     # plain FASTQ
 ~/software/nyx info       data/M3_R1.fq.nyx
 ~/software/nyx test       data/M3_R1.fq.gz               # compress+decompress+cmp; keeps nothing
 ```
 
-Gzipped input is gunzipped first: the archive stores plain FASTQ bytes, so
-decompress yields `.fq`, not the original `.gz`. Format is detected from
-content (`--format fastq` if needed). Defaults: all CPU threads, FASTQ memory
-budget 500 MB.
+The upstream CLI stages gzip input under `$TMPDIR` and restores plain FASTQ.
+Format is detected from content (`--format fastq` if needed). By default it
+uses all CPU threads and a FASTQ memory budget of 500 MB.
 
-## Validation on `data/`
+## Benchmark on `data/`
 
-Measured with `./target/release/nyx test` (roundtrip byte-identical):
+Each sample expands to 391,000,000 FASTQ bytes. Times are medians of three
+sequential trials on an Intel i9-13900K host with 20 visible logical CPUs.
+The comparison uses release builds and default options, with upstream NYX
+checked out at `c8ed66d`. Compression includes reading gzip and writing the
+archive. Plain FASTQ output goes to `/dev/null` for both tools. For the gzip
+comparison, upstream NYX streams into `pigz -5 -p 20` and both paths write a
+`.fq.gz` file. All restored gzip files passed `gzip -t` and their decoded FASTQ
+matched the input byte for byte.
 
-| file | gz_bytes | nyx_bytes | nyx/gz |
-|------|----------|-----------|--------|
-| `data/M3_R1.fq.gz` | 62,195,602 | 34,684,880 | 0.5577 |
-| `data/M3_R2.fq.gz` | 59,201,033 | 29,021,305 | 0.4902 |
-| `data/Z252_R1.fq.gz` | 61,606,960 | 34,575,895 | 0.5612 |
+| Sample | Rust archive (bytes) | Upstream archive (bytes) | Compress (s), Rust / upstream | Plain decode (s), Rust / upstream | Gzip decode (s), Rust / upstream |
+|---|---:|---:|---:|---:|---:|
+| `M3_R1` | 34,664,473 | 34,544,597 | 1.75 / 5.88 | 0.09 / 0.13 | 0.35 / 0.77 |
+| `M3_R2` | 30,140,926 | 30,819,652 | 1.27 / 6.10 | 0.09 / 0.14 | 0.33 / 0.75 |
+| `Z252_R1` | 34,620,537 | 34,836,802 | 1.60 / 5.76 | 0.09 / 0.14 | 0.35 / 0.76 |
+| `Z252_R2` | 30,297,401 | 30,982,808 | 1.20 / 6.18 | 0.08 / 0.14 | 0.34 / 0.75 |
 
-All measured archives are smaller than the input `.fq.gz`, with byte-exact roundtrip.
+The Rust archives are 50.9–56.2% of their original gzip sizes. Median peak RSS
+during compression was 630–640 MiB for Rust and 1,357–1,364 MiB for upstream.
+The Rust commands created only the requested output files. The upstream gzip
+input path also staged a plain FASTQ copy.

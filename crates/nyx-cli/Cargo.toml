@@ -14,6 +14,6 @@ nyx = { workspace = true }
 clap = { version = "4.5", features = ["derive"] }
 anyhow = "1.0"
 tempfile = "3"
-num_cpus = "1.16"
+same-file = "1"
 
 

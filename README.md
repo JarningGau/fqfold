@@ -1,11 +1,16 @@
 # nyx-rust
 
-Portable Rust CLI for lossless FASTQ compression. It writes streaming NYXFQ v2
-archives and reads both NYXFQ v1 and v2. OpenZL `.nyx` archives use the upstream
-NYX tool.
+Portable Rust CLI for lossless FASTQ compression. It writes streaming **NYXFQ v2**
+archives (`.nyxfq`) and reads NYXFQ v1 and v2.
 
-Inspired by the [NYX paper](https://pmc.ncbi.nlm.nih.gov/articles/PMC13648360/)
-and the [upstream implementation](https://github.com/Georgakopoulos-Soares-lab/compression/).
+NYXFQ is an **independent** format. It is **not** wire-compatible with upstream
+OpenZL NYX (`.nyx`). Use the upstream [`nyx`](https://github.com/Georgakopoulos-Soares-lab/compression/)
+tool for `.nyx` files. The on-disk layout, flags, and transforms are documented
+in **[docs/FORMAT.md](docs/FORMAT.md)** so others can review or reimplement the
+format without reading the Rust sources.
+
+Inspired by ideas in the [NYX paper](https://pmc.ncbi.nlm.nih.gov/articles/PMC13648360/)
+(format-aware stream splitting); the container and codec stack here are separate.
 
 ## What it does
 
@@ -16,7 +21,8 @@ and the [upstream implementation](https://github.com/Georgakopoulos-Soares-lab/c
 Compression splits four-line FASTQ records into ID, sequence, plus, and quality
 streams. It packs common sequence and quality patterns before zstd compression
 and processes independent blocks in parallel. Compression and decompression both
-stream through bounded batches directly to the destination.
+stream through bounded batches directly to the destination (no full gzip unpack
+into `$TMPDIR`).
 
 ## Portable binary
 

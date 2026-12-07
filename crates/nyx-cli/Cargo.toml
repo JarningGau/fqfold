@@ -11,7 +11,9 @@ path = "src/main.rs"
 
 [dependencies]
 nyx = { workspace = true }
+clap = { version = "4.5", features = ["derive"] }
+anyhow = "1.0"
+tempfile = "3"
+num_cpus = "1.16"
 
-# Path dep is wired for the skeleton; silence until CLI calls into `nyx`.
-[lints.cargo]
-unused_dependencies = "allow"
+

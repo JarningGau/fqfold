@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = ["crates/nyx", "crates/nyx-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+authors = ["JarningGau <jarninggau@gmail.com>"]
+
+[workspace.dependencies]
+nyx = { path = "crates/nyx" }

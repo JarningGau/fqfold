@@ -1,0 +1,22 @@
+[workspace]
+authors = ["JarningGau <jarninggau@gmail.com>"]
+channels = [
+    "https://mirrors2.westlake.edu.cn/ANACONDA/cloud/conda-forge",
+    "https://mirrors2.westlake.edu.cn/ANACONDA/cloud/bioconda"
+]
+name = "nyx-rust"
+platforms = ["linux-64"]
+version = "0.1.0"
+
+[feature.dev.tasks]
+check = "cargo check --workspace"
+test = "cargo test --workspace"
+fmt = "cargo fmt --all"
+
+[feature.dev.dependencies]
+rust = ">=1.85"
+cargo-zigbuild = ">=0.19"
+zig = ">=0.13"
+
+[environments]
+default = { features = ["dev"], no-default-feature = true }

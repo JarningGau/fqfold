@@ -1,0 +1,8 @@
+[package]
+name = "nyx"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "NYX FASTQ compression library"
+
+[dependencies]

@@ -1,5 +1,5 @@
 This repo is for a rust version of NYX compression (fastq compression only).
 
 Reference
-- https://www.biorxiv.org/content/10.64898/2026.03.16.712193v1
+- https://pmc.ncbi.nlm.nih.gov/articles/PMC13648360/
 - https://github.com/Georgakopoulos-Soares-lab/compression/

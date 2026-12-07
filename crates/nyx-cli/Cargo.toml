@@ -1,0 +1,17 @@
+[package]
+name = "nyx-cli"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "CLI for NYX FASTQ compression"
+
+[[bin]]
+name = "nyx"
+path = "src/main.rs"
+
+[dependencies]
+nyx = { workspace = true }
+
+# Path dep is wired for the skeleton; silence until CLI calls into `nyx`.
+[lints.cargo]
+unused_dependencies = "allow"

@@ -1,18 +1,22 @@
 use std::fs;
 use std::io::Read;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output};
 
 use fqfold::open_fastq_input;
 
 const FASTQ: &[u8] = b"@read1\nACGT\n+\nIIII\n";
 
-fn run(dir: &Path, args: &[&str]) {
-    let output = Command::new(env!("CARGO_BIN_EXE_fqfold"))
+fn invoke(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_fqfold"))
         .current_dir(dir)
         .args(args)
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+fn run(dir: &Path, args: &[&str]) {
+    let output = invoke(dir, args);
     assert!(
         output.status.success(),
         "{args:?}: {}",
@@ -39,4 +43,36 @@ fn packs_to_ff_and_unpacks_to_gzip() {
     fs::remove_file(path.join("reads.fq")).unwrap();
     run(path, &["unpack", "reads.fq.ff"]);
     assert_eq!(fs::read(path.join("reads.fq")).unwrap(), FASTQ);
+}
+
+#[test]
+fn preserves_existing_destinations() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    fs::write(path.join("reads.fq"), FASTQ).unwrap();
+    run(path, &["pack", "reads.fq"]);
+    fs::write(path.join("existing"), b"keep this file").unwrap();
+
+    for (command, input) in [("pack", "reads.fq"), ("unpack", "reads.fq.ff")] {
+        let output = invoke(path, &[command, input, "existing"]);
+        assert_eq!(output.status.code(), Some(1), "{command}");
+        assert_eq!(fs::read(path.join("existing")).unwrap(), b"keep this file");
+    }
+}
+
+#[test]
+fn rejects_force_option() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    fs::write(path.join("reads.fq"), FASTQ).unwrap();
+    run(path, &["pack", "reads.fq"]);
+
+    for (command, input) in [
+        ("pack", "reads.fq"),
+        ("unpack", "reads.fq.ff"),
+        ("test", "reads.fq"),
+    ] {
+        let output = invoke(path, &[command, "--force", input]);
+        assert_eq!(output.status.code(), Some(2), "{command}");
+    }
 }

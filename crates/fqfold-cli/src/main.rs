@@ -1,5 +1,5 @@
 use std::ffi::OsStr;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
@@ -20,52 +20,58 @@ struct Cli {
 
 #[derive(Args, Debug)]
 struct Paths {
-    /// Input file, or - for stdin
+    /// Input file, or '-' to read from stdin
     input: PathBuf,
-    /// Output file, or - for stdout (default: derived from the input)
+    /// New output file, or '-' to write to stdout
     output: Option<PathBuf>,
-    #[arg(short, long)]
-    force: bool,
 }
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Pack plain or gzipped FASTQ into an .ff archive
+    /// Pack plain, gzip, or BGZF FASTQ into an .ff archive
+    #[command(
+        after_help = "If OUTPUT is omitted, append .ff to INPUT after removing a .gz or .bgz suffix.\nWhen INPUT is '-', OUTPUT defaults to stdout."
+    )]
     Pack {
         #[command(flatten)]
         paths: Paths,
-        #[arg(long, default_value_t = CompressOptions::default().threads)]
+        /// Requested worker threads (at least 1, up to 64 as memory allows)
+        #[arg(long, default_value_t = 1)]
         threads: usize,
-        #[arg(long, default_value_t = CompressOptions::default().zstd_level)]
+        /// Zstd level (1–22, 0 for level 3, -131072 to -1 for fast mode, e.g. --level=-1)
+        #[arg(long, next_line_help = true, default_value_t = CompressOptions::default().zstd_level)]
         level: i32,
+        /// Maximum FASTQ records per block (0 uses 1)
         #[arg(long, default_value_t = CompressOptions::default().block_records)]
         block_records: u32,
+        /// Approximate memory budget in MiB
         #[arg(long, default_value_t = CompressOptions::default().max_mem_mb)]
         max_mem_mb: u64,
     },
 
     /// Unpack an .ff archive to plain or gzipped FASTQ
+    #[command(
+        after_help = "If OUTPUT is omitted, remove the .ff suffix from INPUT or append .out.fq if\nthere is no .ff suffix. Append .gz if --gzip or --gzip-level is set.\nWhen INPUT is '-', OUTPUT defaults to stdout."
+    )]
     Unpack {
         #[command(flatten)]
         paths: Paths,
-        /// Output gzip, also selected by a .gz output extension
+        /// Write gzip instead of plain FASTQ (automatic for .gz output paths)
         #[arg(short, long)]
         gzip: bool,
-        /// Gzip compression level (0–9, default 5), implies --gzip
+        /// Gzip level (0–9, default 5). Setting this enables gzip output
         #[arg(long, value_parser = clap::value_parser!(u32).range(0..=9))]
         gzip_level: Option<u32>,
-        #[arg(long, default_value_t = DecompressOptions::default().threads)]
+        /// Requested worker threads (at least 1, up to 64 as memory allows)
+        #[arg(long, default_value_t = 1)]
         threads: usize,
+        /// Approximate memory budget in MiB
         #[arg(long, default_value_t = DecompressOptions::default().max_mem_mb)]
         max_mem_mb: u64,
     },
 
     /// Compress, decompress and byte-compare against the original FASTQ
-    Test {
-        input: PathBuf,
-        #[arg(short, long, hide = true)]
-        force: bool,
-    },
+    Test { input: PathBuf },
 }
 
 fn main() {
@@ -134,7 +140,7 @@ fn run(command: Command) -> Result<()> {
             }
             Ok(())
         }
-        Command::Test { input, .. } => run_test(&input),
+        Command::Test { input } => run_test(&input),
     }
 }
 
@@ -174,41 +180,13 @@ impl Paths {
             );
         }
 
-        let (mut file, created) = create_output(output, self.force, input_file.as_ref())?;
+        let mut file = File::create_new(output)
+            .with_context(|| format!("create output {}", output.display()))?;
         let result = transcode(input, &mut BufWriter::with_capacity(256 * 1024, &mut file));
-        if result.is_err() && created {
+        if result.is_err() {
             remove_incomplete_output(output, file);
         }
         result
-    }
-}
-
-fn create_output(path: &Path, force: bool, input: Option<&File>) -> Result<(File, bool)> {
-    let result = OpenOptions::new().write(true).create_new(true).open(path);
-    match result {
-        Err(err) if err.kind() == io::ErrorKind::AlreadyExists && force => {
-            let output = OpenOptions::new()
-                .write(true)
-                .open(path)
-                .with_context(|| format!("open output {}", path.display()))?;
-            let source = match input {
-                Some(input) => same_file::Handle::from_file(input.try_clone()?)?,
-                None => same_file::Handle::stdin()?,
-            };
-            let target = same_file::Handle::from_file(output.try_clone()?)?;
-            if source == target {
-                bail!(
-                    "input and output refer to the same file: {}",
-                    path.display()
-                );
-            }
-            if output.metadata()?.is_file() {
-                output.set_len(0)?;
-            }
-            Ok((output, false))
-        }
-        Err(err) => Err(err).with_context(|| format!("create output {}", path.display())),
-        Ok(file) => Ok((file, true)),
     }
 }
 

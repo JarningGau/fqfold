@@ -58,16 +58,6 @@ fqfold unpack --gzip - - < reads.fq.ff > restored.fq.gz
 fqfold pack - - < reads.fq.gz | fqfold unpack --gzip - - > restored.fq.gz
 ```
 
-A `.gz` output name selects gzip automatically. Use `--gzip` to request gzip on
-stdout or with another output name. The output uses concatenated gzip members.
-After gzip decoding, it contains exactly the original FASTQ bytes. The gzip
-container is created afresh with `--gzip-level` (default 5).
-
-Both commands accept `--threads` and an approximate `--max-mem-mb` worker budget
-(default 1024 MiB). Compression defaults to zstd `--level 15` and at most
-`--block-records 50000` per block. Individual very large records can exceed the
-block memory target. Use `--force` to overwrite an existing destination.
-
 ## Benchmark reference commands (OpenZL NYX)
 
 The OpenZL-backed `~/software/nyx` writes upstream `.nyx` archives.

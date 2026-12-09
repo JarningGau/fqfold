@@ -2,17 +2,17 @@ use std::io;
 use std::sync::{Mutex, mpsc};
 use std::thread;
 
-use crate::NyxError;
+use crate::FqFoldError;
 
 /// Dispatch blocks from a reader thread and emit their results in order.
 /// Bounded channels keep at most one job per worker plus one prefetched job.
 /// A stalled reader does not hold up completed output blocks.
 pub(crate) fn process_ordered<Job: Send, Output: Send>(
     workers: usize,
-    mut read: impl FnMut() -> Result<Option<Job>, NyxError> + Send,
-    process: impl Fn(Job) -> Result<Output, NyxError> + Sync,
-    mut write: impl FnMut(Output) -> Result<(), NyxError>,
-) -> Result<(), NyxError> {
+    mut read: impl FnMut() -> Result<Option<Job>, FqFoldError> + Send,
+    process: impl Fn(Job) -> Result<Output, FqFoldError> + Sync,
+    mut write: impl FnMut(Output) -> Result<(), FqFoldError>,
+) -> Result<(), FqFoldError> {
     if workers == 1 {
         while let Some(job) = read()? {
             write(process(job)?)?;
@@ -58,6 +58,6 @@ pub(crate) fn process_ordered<Job: Send, Output: Send>(
     })
 }
 
-fn worker_stopped(_: impl std::fmt::Display) -> NyxError {
+fn worker_stopped(_: impl std::fmt::Display) -> FqFoldError {
     io::Error::other("archive worker stopped unexpectedly").into()
 }

@@ -4,7 +4,7 @@ channels = [
     "https://mirrors2.westlake.edu.cn/ANACONDA/cloud/conda-forge",
     "https://mirrors2.westlake.edu.cn/ANACONDA/cloud/bioconda"
 ]
-name = "nyx-rust"
+name = "fqfold"
 platforms = ["linux-64"]
 version = "0.1.0"
 

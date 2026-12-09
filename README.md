@@ -1,21 +1,15 @@
-# nyx-rust
+# FQFold
 
-Portable Rust CLI for lossless FASTQ compression. It writes streaming **NYXFQ v2**
-archives (`.nyxfq`) and reads NYXFQ v1 and v2.
+FQFold is a portable Rust CLI for lossless FASTQ compression. It writes streaming
+[FF archives (`.ff`)](docs/FORMAT.md).
 
-NYXFQ is an **independent** format. It is **not** wire-compatible with upstream
-OpenZL NYX (`.nyx`). Use the upstream [`nyx`](https://github.com/Georgakopoulos-Soares-lab/compression/)
-tool for `.nyx` files. The on-disk layout, flags, and transforms are documented
-in **[docs/FORMAT.md](docs/FORMAT.md)** so others can review or reimplement the
-format without reading the Rust sources.
-
-Inspired by ideas in the [NYX paper](https://pmc.ncbi.nlm.nih.gov/articles/PMC13648360/)
-(format-aware stream splitting); the container and codec stack here are separate.
+The field-splitting approach was inspired by the
+[NYX paper](https://pmc.ncbi.nlm.nih.gov/articles/PMC13648360/).
 
 ## What it does
 
-- `compress` reads plain FASTQ, gzip, or BGZF and writes `.nyxfq`.
-- `decompress` writes plain FASTQ or gzip-compressed FASTQ.
+- `pack` reads plain FASTQ, gzip, or BGZF and writes `.ff`.
+- `unpack` writes plain FASTQ or gzip-compressed FASTQ.
 - `test` compares the restored FASTQ byte for byte against the decoded input.
 
 Compression splits four-line FASTQ records into ID, sequence, plus, and quality
@@ -29,7 +23,7 @@ into `$TMPDIR`).
 Prebuilt static Linux x86_64 binary:
 
 ```bash
-./dist/nyx-x86_64-linux --help
+./dist/fqfold-x86_64-linux --help
 ```
 
 No install / no shared-library deps (`ldd` reports statically linked).
@@ -39,26 +33,29 @@ Rebuild:
 ```bash
 # needs global rust + cargo-zigbuild, and zig on PATH (e.g. from pixi env)
 PATH="$HOME/.cargo/bin:$PWD/.pixi/envs/default/bin:$PATH" \
-  cargo zigbuild --release --target x86_64-unknown-linux-musl -p nyx-cli
+  cargo zigbuild --release --target x86_64-unknown-linux-musl -p fqfold-cli
 mkdir -p dist
-cp target/x86_64-unknown-linux-musl/release/nyx dist/nyx-x86_64-linux
+cp target/x86_64-unknown-linux-musl/release/fqfold dist/fqfold-x86_64-linux
 ```
 
 ## Usage
 
 ```bash
 cargo build --release
-nyx=./target/release/nyx
+export PATH="$PWD/target/release:$PATH"
 
-"$nyx" compress reads.fq.gz                  # writes reads.fq.nyxfq
-"$nyx" decompress reads.fq.nyxfq restored.fq.gz
-"$nyx" decompress reads.fq.nyxfq reads.fq
-"$nyx" test reads.fq.gz
+fqfold pack reads.fq.gz reads.fq.ff
+fqfold unpack reads.fq.ff restored.fq.gz
+fqfold unpack reads.fq.ff reads.fq
+fqfold test reads.fq.gz
+
+# With no output path, pack derives reads.fq.ff from reads.fq.gz.
+fqfold pack reads.fq.gz
 
 # Use - for stdin or stdout. Gzip input is recognized by its header.
-cat reads.fq.gz | "$nyx" compress - - > reads.fq.nyxfq
-cat reads.fq.nyxfq | "$nyx" decompress --gzip - - > restored.fq.gz
-cat reads.fq.gz | "$nyx" compress - - | "$nyx" decompress --gzip - - > restored.fq.gz
+fqfold pack - - < reads.fq.gz > reads.fq.ff
+fqfold unpack --gzip - - < reads.fq.ff > restored.fq.gz
+fqfold pack - - < reads.fq.gz | fqfold unpack --gzip - - > restored.fq.gz
 ```
 
 A `.gz` output name selects gzip automatically. Use `--gzip` to request gzip on
@@ -71,7 +68,7 @@ Both commands accept `--threads` and an approximate `--max-mem-mb` worker budget
 `--block-records 50000` per block. Individual very large records can exceed the
 block memory target. Use `--force` to overwrite an existing destination.
 
-## Usage (upstream NYX / FASTQ)
+## Benchmark reference commands (OpenZL NYX)
 
 The OpenZL-backed `~/software/nyx` writes upstream `.nyx` archives.
 
@@ -96,21 +93,22 @@ uses all CPU threads and a FASTQ memory budget of 500 MB.
 
 Each sample expands to 391,000,000 FASTQ bytes. Times are medians of three
 sequential trials on an Intel i9-13900K host with 20 visible logical CPUs.
-The comparison uses release builds and default options, with upstream NYX
-checked out at `c8ed66d`. Compression includes reading gzip and writing the
+The comparison uses a FQFold development build with the same block layout,
+and upstream NYX at `c8ed66d`. Both are release builds with default options.
+Compression includes reading gzip and writing the
 archive. Plain FASTQ output goes to `/dev/null` for both tools. For the gzip
 comparison, upstream NYX streams into `pigz -5 -p 20` and both paths write a
 `.fq.gz` file. All restored gzip files passed `gzip -t` and their decoded FASTQ
 matched the input byte for byte.
 
-| Sample | Rust archive (bytes) | Upstream archive (bytes) | Compress (s), Rust / upstream | Plain decode (s), Rust / upstream | Gzip decode (s), Rust / upstream |
+| Sample | FQFold archive (bytes) | Upstream archive (bytes) | Compress (s), FQFold / upstream | Plain decode (s), FQFold / upstream | Gzip decode (s), FQFold / upstream |
 |---|---:|---:|---:|---:|---:|
 | `M3_R1` | 34,664,473 | 34,544,597 | 1.75 / 5.88 | 0.09 / 0.13 | 0.35 / 0.77 |
 | `M3_R2` | 30,140,926 | 30,819,652 | 1.27 / 6.10 | 0.09 / 0.14 | 0.33 / 0.75 |
 | `Z252_R1` | 34,620,537 | 34,836,802 | 1.60 / 5.76 | 0.09 / 0.14 | 0.35 / 0.76 |
 | `Z252_R2` | 30,297,401 | 30,982,808 | 1.20 / 6.18 | 0.08 / 0.14 | 0.34 / 0.75 |
 
-The Rust archives are 50.9–56.2% of their original gzip sizes. Median peak RSS
-during compression was 630–640 MiB for Rust and 1,357–1,364 MiB for upstream.
-The Rust commands created only the requested output files. The upstream gzip
+The FQFold archives are 50.9–56.2% of their original gzip sizes. Median peak RSS
+during compression was 630–640 MiB for FQFold and 1,357–1,364 MiB for upstream.
+The FQFold commands created only the requested output files. The upstream gzip
 input path also staged a plain FASTQ copy.

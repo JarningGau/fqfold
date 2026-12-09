@@ -11,9 +11,8 @@ mod transform;
 
 use ordered::process_ordered;
 
-const MAGIC: &[u8; 8] = b"NYXFQ1\0\0";
-const LEGACY_VERSION: u32 = 1;
-const STREAM_VERSION: u32 = 2;
+const MAGIC: &[u8; 8] = b"FQFOLD\0\0";
+const FORMAT_VERSION: u32 = 1;
 const BUFFER_SIZE: usize = 256 * 1024;
 const MIB: usize = 1024 * 1024;
 pub const DEFAULT_GZIP_LEVEL: u32 = 5;
@@ -22,7 +21,7 @@ const PACKED_QUALITY: u32 = 2;
 const TRANSPOSED_IDS: u32 = 4;
 
 #[derive(Debug, Error)]
-pub enum NyxError {
+pub enum FqFoldError {
     #[error("I/O error: {0}")]
     Io(#[from] io::Error),
 
@@ -82,13 +81,13 @@ pub fn compress_fastq_path(
     input_path: &Path,
     out_path: &Path,
     opts: &CompressOptions,
-) -> Result<(), NyxError> {
+) -> Result<(), FqFoldError> {
     let input = open_fastq_input(input_path)?;
     let mut out = BufWriter::with_capacity(BUFFER_SIZE, File::create(out_path)?);
     compress_fastq_reader_to_writer(input, &mut out, opts)
 }
 
-pub fn decompress_fastq_path(input_path: &Path, out_path: &Path) -> Result<(), NyxError> {
+pub fn decompress_fastq_path(input_path: &Path, out_path: &Path) -> Result<(), FqFoldError> {
     let input = File::open(input_path)?;
     let mut out = BufWriter::with_capacity(BUFFER_SIZE, File::create(out_path)?);
     let opts = DecompressOptions {
@@ -101,7 +100,10 @@ pub fn decompress_fastq_path(input_path: &Path, out_path: &Path) -> Result<(), N
     decompress_fastq_reader_to_writer_with_options(input, &mut out, &opts)
 }
 
-pub fn copy_fastq_input_to_writer(input_path: &Path, out: &mut impl Write) -> Result<(), NyxError> {
+pub fn copy_fastq_input_to_writer(
+    input_path: &Path,
+    out: &mut impl Write,
+) -> Result<(), FqFoldError> {
     io::copy(&mut open_fastq_input(input_path)?, out)?;
     Ok(())
 }
@@ -111,7 +113,7 @@ pub fn is_gzip_path(path: &Path) -> bool {
         .is_some_and(|ext| ext == "gz" || ext == "bgz")
 }
 
-pub fn open_fastq_input(path: &Path) -> Result<Box<dyn Read + Send>, NyxError> {
+pub fn open_fastq_input(path: &Path) -> Result<Box<dyn Read + Send>, FqFoldError> {
     fastq_input_reader(File::open(path)?, is_gzip_path(path))
 }
 
@@ -120,7 +122,7 @@ pub fn open_fastq_input(path: &Path) -> Result<Box<dyn Read + Send>, NyxError> {
 pub fn fastq_input_reader<'a>(
     mut input: impl Read + Send + 'a,
     gzip: bool,
-) -> Result<Box<dyn Read + Send + 'a>, NyxError> {
+) -> Result<Box<dyn Read + Send + 'a>, FqFoldError> {
     let mut prefix = Vec::with_capacity(2);
     (&mut input).take(2).read_to_end(&mut prefix)?;
     let gzip = gzip || prefix == [0x1f, 0x8b];
@@ -135,16 +137,14 @@ pub fn fastq_input_reader<'a>(
     }
 }
 
-/// Compress plain FASTQ bytes to a sequential NYXFQ archive.
+/// Compress plain FASTQ bytes to a sequential FF archive.
 pub fn compress_fastq_reader_to_writer(
     input: impl Read + Send,
     out: &mut impl Write,
     opts: &CompressOptions,
-) -> Result<(), NyxError> {
-    // V2 header: magic, version, block record target, zstd level. The footer
-    // replaces the size and record count that V1 had to seek back to fill.
+) -> Result<(), FqFoldError> {
     out.write_all(MAGIC)?;
-    out.write_all(&STREAM_VERSION.to_le_bytes())?;
+    out.write_all(&FORMAT_VERSION.to_le_bytes())?;
     out.write_all(&opts.block_records.to_le_bytes())?;
     out.write_all(&opts.zstd_level.to_le_bytes())?;
 
@@ -192,7 +192,7 @@ fn read_fastq_block(
     input: &mut impl BufRead,
     block_records: u32,
     block_bytes: usize,
-) -> Result<Option<FastqBlock>, NyxError> {
+) -> Result<Option<FastqBlock>, FqFoldError> {
     let mut block = FastqBlock {
         lengths: Vec::new(),
         fields: std::array::from_fn(|_| Vec::new()),
@@ -206,12 +206,12 @@ fn read_fastq_block(
                 if index == 0 {
                     break 'records;
                 }
-                return Err(NyxError::InvalidFastq(
+                return Err(FqFoldError::InvalidFastq(
                     "unexpected EOF within a record".into(),
                 ));
             }
             lengths[index] = u32::try_from(len)
-                .map_err(|_| NyxError::InvalidFastq("a FASTQ line exceeds 4 GiB".into()))?;
+                .map_err(|_| FqFoldError::InvalidFastq("a FASTQ line exceeds 4 GiB".into()))?;
             block.plain_size += len;
         }
         block.lengths.push(lengths);
@@ -226,7 +226,7 @@ struct EncodedBlock {
     compressed: Vec<u8>,
 }
 
-fn encode_block(block: FastqBlock, level: i32) -> Result<EncodedBlock, NyxError> {
+fn encode_block(block: FastqBlock, level: i32) -> Result<EncodedBlock, FqFoldError> {
     let [ids, sequences, plus, qualities] = block.fields;
     let transposed_ids = transform::transpose_ids(&ids, &block.lengths);
     let packed_seq = transform::pack_sequences(&sequences, &block.lengths);
@@ -265,7 +265,7 @@ fn encode_block(block: FastqBlock, level: i32) -> Result<EncodedBlock, NyxError>
 pub fn decompress_fastq_reader_to_writer(
     input: impl Read + Send,
     out: &mut impl Write,
-) -> Result<(), NyxError> {
+) -> Result<(), FqFoldError> {
     decompress_fastq_reader_to_writer_with_options(input, out, &DecompressOptions::default())
 }
 
@@ -273,7 +273,7 @@ pub fn decompress_fastq_reader_to_writer_with_options(
     input: impl Read + Send,
     out: &mut impl Write,
     opts: &DecompressOptions,
-) -> Result<(), NyxError> {
+) -> Result<(), FqFoldError> {
     if opts.gzip_level.is_some_and(|level| level > 9) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "gzip level must be 0–9").into());
     }
@@ -303,10 +303,7 @@ pub fn decompress_fastq_reader_to_writer_with_options(
         },
     )?;
 
-    if archive
-        .totals
-        .is_some_and(|expected| expected != (records, plain_bytes))
-    {
+    if archive.totals != Some((records, plain_bytes)) {
         return Err(corrupted("record count or decompressed size mismatch"));
     }
     if let (0, Some(level)) = (records, opts.gzip_level) {
@@ -316,7 +313,7 @@ pub fn decompress_fastq_reader_to_writer_with_options(
     Ok(())
 }
 
-fn gzip_member(plain: &[u8], level: u32) -> Result<Vec<u8>, NyxError> {
+fn gzip_member(plain: &[u8], level: u32) -> Result<Vec<u8>, FqFoldError> {
     let mut gzip = GzEncoder::new(Vec::with_capacity(plain.len() / 4), Compression::new(level));
     gzip.write_all(plain)?;
     Ok(gzip.finish()?)
@@ -324,56 +321,33 @@ fn gzip_member(plain: &[u8], level: u32) -> Result<Vec<u8>, NyxError> {
 
 struct ArchiveReader<R> {
     input: R,
-    legacy_remaining: Option<u64>,
     totals: Option<(u64, u64)>,
 }
 
 struct CompressedBlock {
     records: u32,
-    container_size: Option<u64>,
+    container_size: u64,
     compressed: Vec<u8>,
 }
 
 impl<R: BufRead> ArchiveReader<R> {
-    fn new(mut input: R) -> Result<Self, NyxError> {
+    fn new(mut input: R) -> Result<Self, FqFoldError> {
         let mut magic = [0; MAGIC.len()];
         input.read_exact(&mut magic)?;
-        if &magic != MAGIC {
-            return Err(NyxError::UnsupportedFormat);
+        if &magic != MAGIC || read_u32(&mut input)? != FORMAT_VERSION {
+            return Err(FqFoldError::UnsupportedFormat);
         }
-        let version = read_u32(&mut input)?;
         let mut header_options = [0; 8];
         input.read_exact(&mut header_options)?;
-        let mut archive = Self {
+        Ok(Self {
             input,
-            legacy_remaining: None,
             totals: None,
-        };
-        match version {
-            STREAM_VERSION => {}
-            LEGACY_VERSION => {
-                let _flags = read_u32(&mut archive.input)?;
-                let size = read_u64(&mut archive.input)?;
-                let records = read_u64(&mut archive.input)?;
-                archive.legacy_remaining = Some(records);
-                archive.totals = (size != 0).then_some((records, size));
-            }
-            _ => return Err(NyxError::UnsupportedFormat),
-        }
-        Ok(archive)
+        })
     }
 
-    fn next_block(&mut self) -> Result<Option<CompressedBlock>, NyxError> {
-        if self.legacy_remaining == Some(0) {
-            return Ok(None);
-        }
+    fn next_block(&mut self) -> Result<Option<CompressedBlock>, FqFoldError> {
         let records = read_u32(&mut self.input)?;
-        if let Some(remaining) = &mut self.legacy_remaining {
-            if records == 0 || u64::from(records) > *remaining {
-                return Err(corrupted("invalid legacy block record count"));
-            }
-            *remaining -= u64::from(records);
-        } else if records == 0 {
+        if records == 0 {
             self.totals = Some((read_u64(&mut self.input)?, read_u64(&mut self.input)?));
             if !self.input.fill_buf()?.is_empty() {
                 return Err(corrupted("trailing bytes after archive footer"));
@@ -382,11 +356,7 @@ impl<R: BufRead> ArchiveReader<R> {
         }
 
         let compressed_size = read_u64(&mut self.input)?;
-        let container_size = if self.legacy_remaining.is_none() {
-            Some(read_u64(&mut self.input)?)
-        } else {
-            None
-        };
+        let container_size = read_u64(&mut self.input)?;
         if compressed_size == 0 {
             return Err(corrupted("empty compressed block"));
         }
@@ -405,39 +375,28 @@ impl<R: BufRead> ArchiveReader<R> {
     }
 }
 
-fn decode_block(block: CompressedBlock) -> Result<Vec<u8>, NyxError> {
-    let container = match block.container_size {
-        Some(size) if size <= 64 * MIB as u64 => {
-            zstd::bulk::decompress(&block.compressed, size as usize)?
-        }
-        size => {
-            let decoder = zstd::stream::read::Decoder::with_buffer(block.compressed.as_slice())?;
-            let mut decoded = Vec::new();
-            decoder
-                .take(size.unwrap_or(u64::MAX).saturating_add(1))
-                .read_to_end(&mut decoded)?;
-            decoded
-        }
-    };
-    let streaming = block.container_size.is_some();
-    let (flags, seq_size, qual_size, payload) = if let Some(size) = block.container_size {
-        if container.len() as u64 != size {
-            return Err(corrupted("block content size mismatch"));
-        }
-        let mut data = container.as_slice();
-        let flags = read_u32(&mut data)?;
-        if flags & !(PACKED_SEQUENCE | PACKED_QUALITY | TRANSPOSED_IDS) != 0 {
-            return Err(corrupted("unknown block transform"));
-        }
-        (
-            flags,
-            to_usize(read_u64(&mut data)?)?,
-            to_usize(read_u64(&mut data)?)?,
-            data,
-        )
+fn decode_block(block: CompressedBlock) -> Result<Vec<u8>, FqFoldError> {
+    let size = block.container_size;
+    let container = if size <= 64 * MIB as u64 {
+        zstd::bulk::decompress(&block.compressed, size as usize)?
     } else {
-        (0, 0, 0, container.as_slice())
+        let decoder = zstd::stream::read::Decoder::with_buffer(block.compressed.as_slice())?;
+        let mut decoded = Vec::new();
+        decoder
+            .take(size.saturating_add(1))
+            .read_to_end(&mut decoded)?;
+        decoded
     };
+    if container.len() as u64 != size {
+        return Err(corrupted("block content size mismatch"));
+    }
+    let mut payload = container.as_slice();
+    let flags = read_u32(&mut payload)?;
+    if flags & !(PACKED_SEQUENCE | PACKED_QUALITY | TRANSPOSED_IDS) != 0 {
+        return Err(corrupted("unknown block transform"));
+    }
+    let seq_size = to_usize(read_u64(&mut payload)?)?;
+    let qual_size = to_usize(read_u64(&mut payload)?)?;
 
     let table_size = (block.records as usize)
         .checked_mul(16)
@@ -463,9 +422,9 @@ fn decode_block(block: CompressedBlock) -> Result<Vec<u8>, NyxError> {
     let seq_sum = to_usize(seq_sum)?;
     let qual_sum = to_usize(qual_sum)?;
     let (ids, rest) = split_field(fields, to_usize(id_sum)?)?;
-    let (seq, rest) = split_field(rest, if streaming { seq_size } else { seq_sum })?;
+    let (seq, rest) = split_field(rest, seq_size)?;
     let (plus, qual) = split_field(rest, to_usize(plus_sum)?)?;
-    if qual.len() != if streaming { qual_size } else { qual_sum } {
+    if qual.len() != qual_size {
         return Err(corrupted("quality field size mismatch"));
     }
     let untransposed_ids;
@@ -511,27 +470,27 @@ fn decode_block(block: CompressedBlock) -> Result<Vec<u8>, NyxError> {
     Ok(plain)
 }
 
-fn split_field(bytes: &[u8], len: usize) -> Result<(&[u8], &[u8]), NyxError> {
+fn split_field(bytes: &[u8], len: usize) -> Result<(&[u8], &[u8]), FqFoldError> {
     bytes
         .split_at_checked(len)
         .ok_or_else(|| corrupted("truncated FASTQ field"))
 }
 
-fn corrupted(message: &str) -> NyxError {
-    NyxError::Corrupted(message.into())
+fn corrupted(message: &str) -> FqFoldError {
+    FqFoldError::Corrupted(message.into())
 }
 
-fn to_usize(size: u64) -> Result<usize, NyxError> {
+fn to_usize(size: u64) -> Result<usize, FqFoldError> {
     usize::try_from(size).map_err(|_| corrupted("block size exceeds address space"))
 }
 
-fn read_u32(input: &mut impl Read) -> Result<u32, NyxError> {
+fn read_u32(input: &mut impl Read) -> Result<u32, FqFoldError> {
     let mut bytes = [0; 4];
     input.read_exact(&mut bytes)?;
     Ok(u32::from_le_bytes(bytes))
 }
 
-fn read_u64(input: &mut impl Read) -> Result<u64, NyxError> {
+fn read_u64(input: &mut impl Read) -> Result<u64, FqFoldError> {
     let mut bytes = [0; 8];
     input.read_exact(&mut bytes)?;
     Ok(u64::from_le_bytes(bytes))

@@ -73,30 +73,22 @@ fn preserves_unusual_fastq_bytes_and_emits_gzip_for_empty_archive() {
 }
 
 #[test]
-fn reads_version_one_archive() {
-    // V1 stores totals in its header and has no block content size or footer.
-    let lines = [b"@r1\n".as_slice(), b"ACTGN\n", b"+\n", b"!!!!!"];
-    let fastq = lines.concat();
-    let mut archive = MAGIC.to_vec();
-    for field in [LEGACY_VERSION, 1, 9, 0] {
-        archive.extend_from_slice(&field.to_le_bytes());
-    }
-    archive.extend_from_slice(&(fastq.len() as u64).to_le_bytes());
-    archive.extend_from_slice(&1_u64.to_le_bytes());
+fn writes_ff_version_one_and_rejects_other_headers() {
+    let fastq = b"@r1\nACTGN\n+\n!!!!!";
+    let mut archive = Vec::new();
+    compress_fastq_reader_to_writer(fastq.as_slice(), &mut archive, &options()).unwrap();
+    assert_eq!(&archive[..12], b"FQFOLD\0\0\x01\0\0\0");
 
-    let mut block = Vec::new();
-    for line in lines {
-        block.extend_from_slice(&(line.len() as u32).to_le_bytes());
+    let mut old_magic = archive.clone();
+    old_magic[..8].copy_from_slice(b"NYXFQ1\0\0");
+    let mut unknown_version = archive;
+    unknown_version[8..12].copy_from_slice(&2_u32.to_le_bytes());
+    for input in [old_magic, unknown_version] {
+        assert!(matches!(
+            decompress_fastq_reader_to_writer(input.as_slice(), &mut Vec::new()),
+            Err(FqFoldError::UnsupportedFormat)
+        ));
     }
-    block.extend_from_slice(&fastq);
-    let compressed = zstd::stream::encode_all(block.as_slice(), 9).unwrap();
-    archive.extend_from_slice(&1_u32.to_le_bytes());
-    archive.extend_from_slice(&(compressed.len() as u64).to_le_bytes());
-    archive.extend_from_slice(&compressed);
-
-    let mut restored = Vec::new();
-    decompress_fastq_reader_to_writer(archive.as_slice(), &mut restored).unwrap();
-    assert_eq!(restored, fastq);
 }
 
 #[test]
@@ -106,7 +98,7 @@ fn rejects_damaged_or_incomplete_streams() {
     compress_fastq_reader_to_writer(fastq.as_slice(), &mut archive, &options()).unwrap();
 
     let mut corrupt = archive.clone();
-    // Flip the last byte of the zstd frame checksum, before the V2 footer.
+    // Flip the last byte of the zstd frame checksum, before the archive footer.
     let checksum = corrupt.len() - 21;
     corrupt[checksum] ^= 1;
     let mut trailing = archive.clone();

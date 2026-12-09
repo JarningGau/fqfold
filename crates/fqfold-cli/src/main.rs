@@ -5,14 +5,14 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
-use nyx::{
+use fqfold::{
     CompressOptions, DEFAULT_GZIP_LEVEL, DecompressOptions, compress_fastq_reader_to_writer,
     decompress_fastq_reader_to_writer, decompress_fastq_reader_to_writer_with_options,
     fastq_input_reader, is_gzip_path, open_fastq_input,
 };
 
 #[derive(Parser, Debug)]
-#[command(name = "nyx", about = "Portable lossless FASTQ compressor")]
+#[command(name = "fqfold", about = "Portable lossless FASTQ compressor")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -30,8 +30,8 @@ struct Paths {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Compress plain or gzipped FASTQ into a .nyxfq archive
-    Compress {
+    /// Pack plain or gzipped FASTQ into an .ff archive
+    Pack {
         #[command(flatten)]
         paths: Paths,
         #[arg(long, default_value_t = CompressOptions::default().threads)]
@@ -44,8 +44,8 @@ enum Command {
         max_mem_mb: u64,
     },
 
-    /// Decompress a .nyxfq archive to FASTQ or FASTQ.GZ
-    Decompress {
+    /// Unpack an .ff archive to plain or gzipped FASTQ
+    Unpack {
         #[command(flatten)]
         paths: Paths,
         /// Output gzip, also selected by a .gz output extension
@@ -70,21 +70,21 @@ enum Command {
 
 fn main() {
     if let Err(error) = run(Cli::parse().command) {
-        eprintln!("nyx: {error:#}");
+        eprintln!("fqfold: {error:#}");
         std::process::exit(1);
     }
 }
 
 fn run(command: Command) -> Result<()> {
     match command {
-        Command::Compress {
+        Command::Pack {
             paths,
             threads,
             level,
             block_records,
             max_mem_mb,
         } => {
-            let output = paths.destination(default_compressed_output);
+            let output = paths.destination(default_packed_output);
             let opts = CompressOptions {
                 zstd_level: level,
                 block_records,
@@ -98,7 +98,7 @@ fn run(command: Command) -> Result<()> {
             })?;
             if !is_stdio(&paths.input) && !is_stdio(&output) {
                 report_compression(
-                    "compressed",
+                    "packed",
                     &paths.input,
                     &output,
                     fs::metadata(&output)?.len(),
@@ -106,7 +106,7 @@ fn run(command: Command) -> Result<()> {
             }
             Ok(())
         }
-        Command::Decompress {
+        Command::Unpack {
             paths,
             gzip,
             gzip_level,
@@ -114,7 +114,7 @@ fn run(command: Command) -> Result<()> {
             max_mem_mb,
         } => {
             let gzip = gzip || gzip_level.is_some();
-            let output = paths.destination(|input| default_decompressed_output(input, gzip));
+            let output = paths.destination(|input| default_unpacked_output(input, gzip));
             let opts = DecompressOptions {
                 threads,
                 max_mem_mb,
@@ -127,7 +127,7 @@ fn run(command: Command) -> Result<()> {
             })?;
             if !is_stdio(&output) {
                 eprintln!(
-                    "decompressed: {} -> {}",
+                    "unpacked: {} -> {}",
                     paths.input.display(),
                     output.display()
                 );
@@ -224,19 +224,19 @@ fn is_stdio(path: &Path) -> bool {
     path == Path::new("-")
 }
 
-fn default_compressed_output(input: &Path) -> PathBuf {
+fn default_packed_output(input: &Path) -> PathBuf {
     let base = if is_gzip_path(input) {
         input.file_stem()
     } else {
         input.file_name()
     };
     let mut name = base.unwrap_or(OsStr::new("input")).to_os_string();
-    name.push(".nyxfq");
+    name.push(".ff");
     input.with_file_name(name)
 }
 
-fn default_decompressed_output(input: &Path, gzip: bool) -> PathBuf {
-    let mut name = if input.extension() == Some(OsStr::new("nyxfq")) {
+fn default_unpacked_output(input: &Path, gzip: bool) -> PathBuf {
+    let mut name = if input.extension() == Some(OsStr::new("ff")) {
         input
             .file_stem()
             .unwrap_or(OsStr::new("output"))
@@ -263,7 +263,7 @@ fn report_compression(label: &str, input: &Path, output: &Path, archive_bytes: u
         archive_bytes as f64 / input_bytes as f64
     };
     eprintln!(
-        "{label}: {} -> {}\n  input_bytes={input_bytes}, archive_bytes={archive_bytes}, nyx/input={ratio:.4}",
+        "{label}: {} -> {}\n  input_bytes={input_bytes}, archive_bytes={archive_bytes}, archive/input={ratio:.4}",
         input.display(),
         output.display(),
     );
@@ -297,7 +297,7 @@ fn run_test(input: &Path) -> Result<()> {
         archive_bytes as f64 / input_bytes as f64
     };
     println!(
-        "test ok: byte-exact roundtrip\n  input_bytes={input_bytes}, archive_bytes={archive_bytes}, nyx/input={ratio:.4}"
+        "test ok: byte-exact roundtrip\n  input_bytes={input_bytes}, archive_bytes={archive_bytes}, archive/input={ratio:.4}"
     );
     Ok(())
 }

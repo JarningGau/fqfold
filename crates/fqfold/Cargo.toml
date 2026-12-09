@@ -1,9 +1,9 @@
 [package]
-name = "nyx"
+name = "fqfold"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
-description = "NYX FASTQ compression library"
+description = "FQFold FASTQ compression library"
 
 [dependencies]
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }

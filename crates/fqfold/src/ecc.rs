@@ -17,7 +17,7 @@ pub const MAX_ECC_PARITY: u32 = 16;
 pub(super) const SLICE_BYTES: usize = 64 * 1024;
 pub(super) const DATA_SLICES: usize = 64;
 const STRIPE_BYTES: usize = DATA_SLICES * SLICE_BYTES;
-const LOCATOR_MAGIC: &[u8; 8] = b"FFECC2\0\0";
+const LOCATOR_MAGIC: &[u8; 8] = b"FFECC1\0\0";
 const LOCATOR_BYTES: usize = 28;
 const MAX_CHECKSUM_BYTES: usize = (DATA_SLICES + MAX_ECC_PARITY as usize) * 4;
 

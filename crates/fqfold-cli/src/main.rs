@@ -1,6 +1,8 @@
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Read, Seek, Write};
+#[cfg(feature = "dev-test")]
+use std::io::Seek;
+use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -8,9 +10,11 @@ use clap::{Args, Parser, Subcommand};
 use fqfold::{
     AuditReport, CompressOptions, DEFAULT_ECC_PARITY, DEFAULT_GZIP_LEVEL, DecompressOptions,
     FqFoldError, MAX_ECC_PARITY, audit_archive, compress_fastq_reader_to_writer,
-    decompress_fastq_reader_to_writer, decompress_fastq_reader_to_writer_with_options,
-    fastq_input_reader, is_gzip_path, open_fastq_input, repair_archive,
+    decompress_fastq_reader_to_writer_with_options, fastq_input_reader, is_gzip_path,
+    repair_archive,
 };
+#[cfg(feature = "dev-test")]
+use fqfold::{decompress_fastq_reader_to_writer, open_fastq_input};
 
 #[derive(Parser, Debug)]
 #[command(name = "fqfold", version, about = "Portable lossless FASTQ compressor")]
@@ -88,6 +92,7 @@ enum Command {
     },
 
     /// Compress, decompress and byte-compare against the original FASTQ
+    #[cfg(feature = "dev-test")]
     Test { input: PathBuf },
 }
 
@@ -178,6 +183,7 @@ fn run(command: Command) -> Result<()> {
             eprintln!("repaired: {} -> {}", input.display(), output.display());
             Ok(())
         }
+        #[cfg(feature = "dev-test")]
         Command::Test { input } => run_test(&input),
     }
 }
@@ -324,6 +330,7 @@ fn report_compression(label: &str, input: &Path, output: &Path, archive_bytes: u
     Ok(())
 }
 
+#[cfg(feature = "dev-test")]
 fn run_test(input: &Path) -> Result<()> {
     let mut archive = tempfile::tempfile()?;
     compress_fastq_reader_to_writer(
@@ -356,11 +363,13 @@ fn run_test(input: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "dev-test")]
 struct CompareWriter<'a> {
     expected: &'a mut dyn Read,
     buffer: Vec<u8>,
 }
 
+#[cfg(feature = "dev-test")]
 impl Write for CompareWriter<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.buffer.resize(bytes.len(), 0);

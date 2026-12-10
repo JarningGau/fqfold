@@ -73,17 +73,19 @@ fn preserves_unusual_fastq_bytes_and_emits_gzip_for_empty_archive() {
 }
 
 #[test]
-fn writes_ff_version_two_and_rejects_other_headers() {
+fn writes_ff_version_one_and_rejects_unknown_headers() {
     let fastq = b"@r1\nACTGN\n+\n!!!!!";
     let mut archive = Vec::new();
     compress_fastq_reader_to_writer(fastq.as_slice(), &mut archive, &options()).unwrap();
-    assert_eq!(&archive[..12], b"FQFOLD\0\0\x02\0\0\0");
+    assert_eq!(&archive[..12], b"FQFOLD\0\0\x01\0\0\0");
 
     let mut old_magic = archive.clone();
     old_magic[..8].copy_from_slice(b"NYXFQ1\0\0");
+    let mut obsolete_version = archive.clone();
+    obsolete_version[8..12].copy_from_slice(&2_u32.to_le_bytes());
     let mut unknown_version = archive;
-    unknown_version[8..12].copy_from_slice(&1_u32.to_le_bytes());
-    for input in [old_magic, unknown_version] {
+    unknown_version[8..12].copy_from_slice(&3_u32.to_le_bytes());
+    for input in [old_magic, obsolete_version, unknown_version] {
         assert!(matches!(
             decompress_fastq_reader_to_writer(input.as_slice(), &mut Vec::new()),
             Err(FqFoldError::UnsupportedFormat)
@@ -99,6 +101,8 @@ fn empty_ecc_archive_roundtrips_through_non_seekable_streams() {
     };
     let mut archive = Vec::new();
     compress_fastq_reader_to_writer(SingleByte(b""), &mut archive, &opts).unwrap();
+    assert_eq!(&archive[..12], b"FQFOLD\0\0\x01\0\0\0");
+    assert_eq!(&archive[archive.len() - 28..][..8], b"FFECC1\0\0");
     let mut fastq = Vec::new();
     decompress_fastq_reader_to_writer(SingleByte(&archive), &mut fastq).unwrap();
     assert!(fastq.is_empty());

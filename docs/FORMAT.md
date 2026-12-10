@@ -5,10 +5,9 @@ multi-byte integers are little-endian.
 
 ## 1. Format version
 
-Writers emit version 2. Readers MUST reject other versions, including FF v1,
-and unknown header or block flags. The format is under development and may
-change. Gzip wrapping of input or output is outside the archive. The decoded
-archive contains the original plain FASTQ bytes.
+Writers emit version 1. Readers MUST reject any other version and any
+unknown header or block flags. Gzip wrapping of input or output is outside
+the archive. The decoded archive contains the original plain FASTQ bytes.
 
 ## 2. Magic number
 
@@ -21,12 +20,12 @@ Every archive begins with this 8-byte signature.
 Readers MUST identify FF by the signature. `.ff` is the conventional filename
 extension.
 
-## 3. Version 2 layout
+## 3. Version 1 layout
 
 ```text
 [header 24 bytes, or 36 with ECC]
   magic[8]
-  version_u32          = 2
+  version_u32          = 1
   block_records_u32    // encoder hint: target records per block (informational)
   zstd_level_i32       // encoder hint: zstd level used (informational)
   flags_u32            // bit 0: ECC_ENABLED
@@ -228,7 +227,7 @@ CRC-32/ISO-HDLC (the same CRC polynomial and parameters used by gzip).
   parity[parity_slices][65536]
 
 [locator 28 bytes]
-  magic[8]                         = "FFECC2\0\0"
+  magic[8]                         = "FFECC1\0\0"
   protected_len_u64                // bytes from offset 0 up to the first stripe entry
   parity_slices_u32                // must match the archive header
   protected_crc32_u32              // CRC over the complete protected region
@@ -261,7 +260,7 @@ calculation must match the actual file length.
 
 ## 9. Conformance checklist for alternate implementations
 
-An FF v2 decoder meets the following requirements.
+An FF v1 decoder meets the following requirements.
 
 1. Rejects an invalid signature, version, or block flag.
 2. Reads the header, blocks, totals, and any ECC region as specified.
@@ -269,12 +268,11 @@ An FF v2 decoder meets the following requirements.
 4. Validates the totals and rejects trailing bytes.
 5. For ECC archives, verifies the protected bytes and ECC region.
 
-An FF v2 writer emits archives that meet these rules and uses only the flags
+An FF v1 writer emits archives that meet these rules and uses only the flags
 defined in this specification.
 
 ## 10. Document history
 
 | Date | Change |
 |------|--------|
-| 2026-12-10 | FF v2 adds optional stripe ECC for archive auditing and repair. |
-| 2026-12-10 | FQFold adopts `.ff`, a new signature, and version 1 for its streaming archive. |
+| 2026-12-10 | FF v1 specifies the streaming archive with optional stripe ECC. |

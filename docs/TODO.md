@@ -12,15 +12,15 @@
   - 外置硬盘冷备份普遍缺乏单文件级的抗坏道与恢复机制。
 - [ ] 在引言/讨论中坦诚说明 FQFold 受 NYX 分流思想启发，并清晰界定差异化贡献：
   - 无需预训练模型，采用自研轻量 Rust + zstd 流水线；
-  - 公开透明的 FF v2 二进制规范（`docs/FORMAT.md`）；
+  - 公开透明的 FF v1 二进制规范（`docs/FORMAT.md`）；
   - 零依赖静态 Linux 二进制与极低有界内存（<0.5 GiB RSS）的流式 `.fq.gz` 替代；
   - 内置 Reed–Solomon 条带 ECC（`audit` / `repair`）抗冷盘坏道能力。
 
 ## 2. Figure 1：FQFold 格式设计原理及内置功能
 
 - [ ] 规划双模块结构图（上下或左右排布）：
-  - **格式与压缩管线**：FASTQ 四流拆分（ID / Sequence / Plus / Quality）→ 按块自适应轻量变换（`PACKED_SEQUENCE` 2-bit + 末端 homopolymer 编码与异常补丁、`PACKED_QUALITY` Markov RLE、`TRANSPOSED_IDS` 列转置）→ 独立 zstd 帧 + CRC32 块头 → 可选 FF v2 条带 ECC（64 × 64 KiB 数据切片 + `p` 个 Leopard-RS 校验切片 + 尾部 28B `FFECC2` Locator）。
-  - **实验室工作流闭环**：展示 `pack`、`unpack`（支持 `.fq.gz` 读写及 stdin/stdout 管道直连下游生信软件）、`test`、`audit`、`repair` 五大命令的端到端流转。
+  - **格式与压缩管线**：FASTQ 四流拆分（ID / Sequence / Plus / Quality）→ 按块自适应轻量变换（`PACKED_SEQUENCE` 2-bit + 末端 homopolymer 编码与异常补丁、`PACKED_QUALITY` Markov RLE、`TRANSPOSED_IDS` 列转置）→ 独立 zstd 帧 + CRC32 块头 → 可选 FF v1 条带 ECC（64 × 64 KiB 数据切片 + `p` 个 Leopard-RS 校验切片 + 尾部 28B `FFECC1` Locator）。
+  - **实验室工作流闭环**：展示 `pack`、`unpack`（支持 `.fq.gz` 读写及 stdin/stdout 管道直连下游生信软件）、`audit`、`repair` 四个命令的端到端流转。
 
 ## 3. Figure S1：主要参数对压缩率与运行时间的影响
 
@@ -46,7 +46,7 @@
 - [ ] 设计贴近真实外置硬盘冷存储故障的破坏模型：
   - **随机位翻转 / 随机字节损坏**（模拟静态存储 bit-rot）；
   - **连续坏道突发破坏**（如单个 4 KiB 扇区、64 KiB 切片、连续 128 KiB / 256 KiB 坏块）；
-  - **关键元数据破坏**（如破坏 archive header，验证仍可通过文件尾 `FFECC2` locator 完成 `audit` 定位与 `repair` 无损修复）。
+  - **关键元数据破坏**（如破坏 archive header，验证仍可通过文件尾 `FFECC1` locator 完成 `audit` 定位与 `repair` 无损修复）。
 - [ ] 评估不同 `--ecc-parity` 参数（如 `0, 1, 2, 4, 8, 16`）的综合表现：
   - 单条带最大可容忍坏切片/连续损坏量与修复成功率；
   - 额外存储开销（默认 `--ecc-parity 2` 约 3.13%）；

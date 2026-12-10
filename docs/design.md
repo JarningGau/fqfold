@@ -23,7 +23,7 @@ standard input.
 - **Streaming I/O.** Support standard input and output for both compression and
   decompression. Provide plain or gzip-compressed FASTQ on output so compatible
   downstream tools can read from a pipe without an intermediate file on disk.
-- **Recovery from limited corruption.** FF v2 uses block checksums to detect
+- **Recovery from limited corruption.** FF v1 uses block checksums to detect
   corruption. Optional Reed–Solomon parity protects the on-disk header,
   compressed blocks, and totals. A seekable audit locates damaged slices,
   and repair reconstructs slices within each stripe's parity budget in a new

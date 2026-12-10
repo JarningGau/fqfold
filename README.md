@@ -10,7 +10,6 @@ The field-splitting approach was inspired by the
 
 - `pack` reads plain FASTQ, gzip, or BGZF and writes `.ff`.
 - `unpack` writes plain FASTQ or gzip-compressed FASTQ.
-- `test` compares the restored FASTQ byte for byte against the decoded input.
 - `audit` checks archive integrity and locates damaged ECC slices.
 - `repair` uses ECC to restore a damaged archive to a new file.
 
@@ -46,9 +45,6 @@ fqfold unpack reads.fq.ff reads.fq
 
 # Pipe an archive between commands. Pack detects gzip input from its header.
 fqfold pack - - < reads.fq.gz | fqfold unpack --gzip - - > streamed.fq.gz
-
-# Check a round trip against the decoded FASTQ input.
-fqfold test reads.fq.gz
 ```
 
 With no output argument, `fqfold pack reads.fq.gz` derives `reads.fq.ff`.
@@ -77,9 +73,6 @@ uses temporary disk space approximately equal to the ECC region. Set
 without ECC, it verifies decoding and reports `no ECC`. Repair requires an
 ECC archive and a new output path, and leaves the source untouched. ECC
 covers localized corruption. Keep a second copy for whole-disk loss.
-
-These commands use FF v2. Existing FF v1 files require an FF v1 build to
-decode them before they can be repacked.
 
 ### Recommended options
 

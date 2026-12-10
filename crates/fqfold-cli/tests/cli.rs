@@ -35,6 +35,22 @@ fn reports_cargo_package_version() {
     );
 }
 
+#[cfg(not(feature = "dev-test"))]
+#[test]
+fn default_cli_excludes_the_development_test_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let help = invoke(dir.path(), &["--help"]);
+    assert!(help.status.success());
+    assert!(
+        !String::from_utf8(help.stdout)
+            .unwrap()
+            .lines()
+            .any(|line| line.split_whitespace().next() == Some("test"))
+    );
+    let command = invoke(dir.path(), &["test", "--help"]);
+    assert_eq!(command.status.code(), Some(2));
+}
+
 #[test]
 fn packs_to_ff_and_unpacks_to_gzip() {
     let dir = tempfile::tempdir().unwrap();
@@ -46,7 +62,7 @@ fn packs_to_ff_and_unpacks_to_gzip() {
     assert_eq!(
         i32::from_le_bytes(archive[16..20].try_into().unwrap()),
         6,
-        "FF v2 header should record the default zstd level"
+        "FF v1 header should record the default zstd level"
     );
     run(path, &["unpack", "reads.fq.ff", "reads.fq.gz"]);
 
@@ -204,11 +220,7 @@ fn rejects_force_option() {
     fs::write(path.join("reads.fq"), FASTQ).unwrap();
     run(path, &["pack", "reads.fq"]);
 
-    for (command, input) in [
-        ("pack", "reads.fq"),
-        ("unpack", "reads.fq.ff"),
-        ("test", "reads.fq"),
-    ] {
+    for (command, input) in [("pack", "reads.fq"), ("unpack", "reads.fq.ff")] {
         let output = invoke(path, &[command, "--force", input]);
         assert_eq!(output.status.code(), Some(2), "{command}");
     }

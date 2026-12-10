@@ -16,7 +16,7 @@ pub use ecc::{
 use ordered::process_ordered;
 
 const MAGIC: &[u8; 8] = b"FQFOLD\0\0";
-const FORMAT_VERSION: u32 = 2;
+const FORMAT_VERSION: u32 = 1;
 const ECC_ENABLED: u32 = 1;
 const HEADER_BYTES: usize = 24;
 const ECC_HEADER_BYTES: usize = HEADER_BYTES + 12;
@@ -415,7 +415,7 @@ fn read_header(input: &mut impl Read) -> Result<(u32, Option<ecc::Seal>), FqFold
     match read_u32(&mut flags)? {
         0 => return Ok((0, None)),
         ECC_ENABLED => {}
-        _ => return Err(corrupted("unknown FF v2 header flags")),
+        _ => return Err(corrupted("unknown FF header flags")),
     }
     input.read_exact(&mut bytes[HEADER_BYTES..])?;
     let mut geometry = &bytes[HEADER_BYTES..];
@@ -426,7 +426,7 @@ fn read_header(input: &mut impl Read) -> Result<(u32, Option<ecc::Seal>), FqFold
         || data_slices != ecc::DATA_SLICES as u32
         || !(1..=MAX_ECC_PARITY).contains(&parity)
     {
-        return Err(corrupted("invalid FF v2 ECC geometry"));
+        return Err(corrupted("invalid FF ECC geometry"));
     }
     let mut seal = ecc::Seal::default();
     seal.update(&bytes);

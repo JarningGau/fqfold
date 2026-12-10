@@ -123,6 +123,10 @@ See the [benchmark report](docs/BENCHMARK.md) for the measured compression
 ratios, thread scaling, and whole-file gzip round-trip throughput across
 `--level`, `--threads`, and `--max-mem-mb` settings.
 
+## Version log
+
+See [docs/VERSIONS.md](docs/VERSIONS.md) for the release history.
+
 ## License
 
 FQFold is distributed under the [MIT License](LICENSE).

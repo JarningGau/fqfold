@@ -47,7 +47,7 @@ pub struct CompressOptions {
 impl Default for CompressOptions {
     fn default() -> Self {
         Self {
-            zstd_level: 15,
+            zstd_level: 6,
             block_records: 50_000,
             threads: default_threads(),
             max_mem_mb: 1024,

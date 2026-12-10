@@ -31,6 +31,12 @@ fn packs_to_ff_and_unpacks_to_gzip() {
     fs::write(path.join("reads.fq"), FASTQ).unwrap();
 
     run(path, &["pack", "reads.fq"]);
+    let archive = fs::read(path.join("reads.fq.ff")).unwrap();
+    assert_eq!(
+        i32::from_le_bytes(archive[16..20].try_into().unwrap()),
+        6,
+        "FF v1 header should record the default zstd level"
+    );
     run(path, &["unpack", "reads.fq.ff", "reads.fq.gz"]);
 
     let mut fastq = Vec::new();

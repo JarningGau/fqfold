@@ -124,10 +124,10 @@ Per record:
 3. Pack the prefix in groups of 4 bases into bytes:
    `byte = c0 | (c1<<2) | (c2<<4) | (c3<<6)`.
    Missing bases in the last group are treated as `A` for packing only.
-4. Any non-`ACTG` byte in the prefix is still packed with its low 2 bits masked
-   during step 3, then corrected by an **exception**: little-endian `u32`
-   offset into the fully restored sequence stream (including `\n` bytes of
-   prior records), followed by the original byte.
+4. For each non-`ACTG` byte in the prefix, FQFold uses placeholder code `3`
+   and appends an exception. The exception contains a little-endian `u32`
+   offset into the restored sequence stream, counting the `\n` bytes of
+   prior records, followed by the original byte.
 
 Decode: expand 2-bit groups for each record’s prefix length
 `seq_len - 1 - run`, append `run` copies of `BASES[tail>>6]`, append `\n`, then
@@ -157,25 +157,20 @@ sum of quality lengths from the length table.
 
 ### 5.3 ID transpose (`TRANSPOSED_IDS`)
 
-Eligible only when every ID length equals `width` with `1 ≤ width ≤ 256` and
-the block has at least 32 records (encoder heuristic; decoder only needs equal
-widths if the flag is set).
+With this flag set, every ID length must equal `width` with `1 ≤ width ≤ 256`.
+The writer uses the transform only for blocks with at least 32 records.
 
-IDs are stored column-major over the block, in tiles of at most 256 records:
-
-- Logical rows are consecutive ID lines of `width` bytes each.
-- For each tile `[start, end)`, column `c`’s bytes for those rows are written
-  contiguously into the column-major buffer at the positions corresponding to
-  those rows.
-
-Decode inverts the same tiling.
+The payload is column-major across the entire block. Byte `c` of ID line `r`
+is stored at offset `c * records + r`, using zero-based indices and including
+the ID line terminators. The implementation processes up to 256 rows at a
+time when copying bytes to and from these offsets.
 
 ## 6. zstd framing
 
 - Each block’s `compressed` field is a complete zstd frame.
 - Writers enable zstd **content checksum**.
 - `container_size` is the exact uncompressed container length. Readers
-  MUST verify it after decompression when the field is present.
+  MUST verify it after decompression.
 
 ## 7. FASTQ input model
 

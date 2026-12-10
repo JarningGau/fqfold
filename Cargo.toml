@@ -6,6 +6,7 @@ members = ["crates/fqfold", "crates/fqfold-cli"]
 version = "0.1.0"
 edition = "2024"
 authors = ["JarningGau <jarninggau@gmail.com>"]
+license = "MIT"
 
 [workspace.dependencies]
 fqfold = { path = "crates/fqfold" }

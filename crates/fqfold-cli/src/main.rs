@@ -1,7 +1,5 @@
 use std::ffi::OsStr;
 use std::fs::{self, File};
-#[cfg(feature = "dev-test")]
-use std::io::Seek;
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -13,8 +11,6 @@ use fqfold::{
     decompress_fastq_reader_to_writer_with_options, fastq_input_reader, is_gzip_path,
     repair_archive,
 };
-#[cfg(feature = "dev-test")]
-use fqfold::{decompress_fastq_reader_to_writer, open_fastq_input};
 
 #[derive(Parser, Debug)]
 #[command(name = "fqfold", version, about = "Portable lossless FASTQ compressor")]
@@ -90,10 +86,6 @@ enum Command {
         #[arg(long, default_value_t = DecompressOptions::default().max_mem_mb)]
         max_mem_mb: u64,
     },
-
-    /// Compress, decompress and byte-compare against the original FASTQ
-    #[cfg(feature = "dev-test")]
-    Test { input: PathBuf },
 }
 
 fn main() {
@@ -183,8 +175,6 @@ fn run(command: Command) -> Result<()> {
             eprintln!("repaired: {} -> {}", input.display(), output.display());
             Ok(())
         }
-        #[cfg(feature = "dev-test")]
-        Command::Test { input } => run_test(&input),
     }
 }
 
@@ -328,62 +318,4 @@ fn report_compression(label: &str, input: &Path, output: &Path, archive_bytes: u
         output.display(),
     );
     Ok(())
-}
-
-#[cfg(feature = "dev-test")]
-fn run_test(input: &Path) -> Result<()> {
-    let mut archive = tempfile::tempfile()?;
-    compress_fastq_reader_to_writer(
-        open_fastq_input(input)?,
-        &mut BufWriter::new(&mut archive),
-        &CompressOptions::default(),
-    )?;
-    let archive_bytes = archive.stream_position()?;
-    archive.rewind()?;
-
-    let mut expected = open_fastq_input(input)?;
-    let mut comparison = CompareWriter {
-        expected: &mut expected,
-        buffer: Vec::new(),
-    };
-    decompress_fastq_reader_to_writer(archive, &mut comparison)?;
-    if expected.read(&mut [0])? != 0 {
-        bail!("roundtrip mismatch: decoded FASTQ is shorter than the input");
-    }
-
-    let input_bytes = fs::metadata(input)?.len();
-    let ratio = if input_bytes == 0 {
-        0.0
-    } else {
-        archive_bytes as f64 / input_bytes as f64
-    };
-    println!(
-        "test ok: byte-exact roundtrip\n  input_bytes={input_bytes}, archive_bytes={archive_bytes}, archive/input={ratio:.4}"
-    );
-    Ok(())
-}
-
-#[cfg(feature = "dev-test")]
-struct CompareWriter<'a> {
-    expected: &'a mut dyn Read,
-    buffer: Vec<u8>,
-}
-
-#[cfg(feature = "dev-test")]
-impl Write for CompareWriter<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.buffer.resize(bytes.len(), 0);
-        self.expected.read_exact(&mut self.buffer)?;
-        if bytes != self.buffer {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "roundtrip mismatch",
-            ));
-        }
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }

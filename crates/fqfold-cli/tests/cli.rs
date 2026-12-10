@@ -35,9 +35,8 @@ fn reports_cargo_package_version() {
     );
 }
 
-#[cfg(not(feature = "dev-test"))]
 #[test]
-fn default_cli_excludes_the_development_test_command() {
+fn cli_excludes_the_development_test_command() {
     let dir = tempfile::tempdir().unwrap();
     let help = invoke(dir.path(), &["--help"]);
     assert!(help.status.success());

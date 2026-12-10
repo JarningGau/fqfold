@@ -29,9 +29,13 @@ PATH="$HOME/.cargo/bin:$PWD/.pixi/envs/default/bin:$PATH" \
   bash scripts/publish-dist.sh
 ```
 
-The script publishes `dist/fqfold-v<VERSION>-x86_64-linux`, using the Cargo
-workspace version reported by `fqfold --version`. For version `0.1.0`, run
-`./dist/fqfold-v0.1.0-x86_64-linux --version` to verify the published binary.
+The script writes the FF v1 binary to `dist/fqfold-v<VERSION>-x86_64-linux`
+using the Cargo workspace version.
+
+```bash
+./dist/fqfold-v0.1.0-x86_64-linux --version
+./dist/fqfold-v0.1.0-x86_64-linux --help
+```
 
 ## Usage
 

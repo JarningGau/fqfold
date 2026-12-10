@@ -23,10 +23,8 @@ into `$TMPDIR`).
 Prebuilt static Linux x86_64 binary:
 
 ```bash
-./dist/fqfold-x86_64-linux --help
+./dist/fqfold-x86_64-linux -h
 ```
-
-No install / no shared-library deps (`ldd` reports statically linked).
 
 Rebuild:
 
@@ -47,58 +45,7 @@ export PATH="$PWD/target/release:$PATH"
 fqfold pack reads.fq.gz reads.fq.ff
 fqfold unpack reads.fq.ff restored.fq.gz
 fqfold unpack reads.fq.ff reads.fq
-fqfold test reads.fq.gz
 
 # With no output path, pack derives reads.fq.ff from reads.fq.gz.
 fqfold pack reads.fq.gz
-
-# Use - for stdin or stdout. Gzip input is recognized by its header.
-fqfold pack - - < reads.fq.gz > reads.fq.ff
-fqfold unpack --gzip - - < reads.fq.ff > restored.fq.gz
-fqfold pack - - < reads.fq.gz | fqfold unpack --gzip - - > restored.fq.gz
 ```
-
-## Benchmark reference commands (OpenZL NYX)
-
-The OpenZL-backed `~/software/nyx` writes upstream `.nyx` archives.
-
-```bash
-# compress: .fastq / .fq / .fastq.gz / .fq.gz -> .nyx
-~/software/nyx compress data/M3_R1.fq.gz                 # -> data/M3_R1.fq.nyx
-~/software/nyx compress data/M3_R1.fq.gz /tmp/M3_R1.nyx  # explicit output
-~/software/nyx compress data/M3_R1.fq.gz --verify        # round-trip check
-~/software/nyx compress data/M3_R1.fq.gz --threads 8 --max-mem-mb 500
-
-# decompress / inspect / test
-~/software/nyx decompress data/M3_R1.fq.nyx [out.fq]     # plain FASTQ
-~/software/nyx info       data/M3_R1.fq.nyx
-~/software/nyx test       data/M3_R1.fq.gz               # compress+decompress+cmp; keeps nothing
-```
-
-The upstream CLI stages gzip input under `$TMPDIR` and restores plain FASTQ.
-Format is detected from content (`--format fastq` if needed). By default it
-uses all CPU threads and a FASTQ memory budget of 500 MB.
-
-## Benchmark on `data/`
-
-Each sample expands to 391,000,000 FASTQ bytes. Times are medians of three
-sequential trials on an Intel i9-13900K host with 20 visible logical CPUs.
-The comparison uses a FQFold development build with the same block layout,
-and upstream NYX at `c8ed66d`. Both are release builds with default options.
-Compression includes reading gzip and writing the
-archive. Plain FASTQ output goes to `/dev/null` for both tools. For the gzip
-comparison, upstream NYX streams into `pigz -5 -p 20` and both paths write a
-`.fq.gz` file. All restored gzip files passed `gzip -t` and their decoded FASTQ
-matched the input byte for byte.
-
-| Sample | FQFold archive (bytes) | Upstream archive (bytes) | Compress (s), FQFold / upstream | Plain decode (s), FQFold / upstream | Gzip decode (s), FQFold / upstream |
-|---|---:|---:|---:|---:|---:|
-| `M3_R1` | 34,664,473 | 34,544,597 | 1.75 / 5.88 | 0.09 / 0.13 | 0.35 / 0.77 |
-| `M3_R2` | 30,140,926 | 30,819,652 | 1.27 / 6.10 | 0.09 / 0.14 | 0.33 / 0.75 |
-| `Z252_R1` | 34,620,537 | 34,836,802 | 1.60 / 5.76 | 0.09 / 0.14 | 0.35 / 0.76 |
-| `Z252_R2` | 30,297,401 | 30,982,808 | 1.20 / 6.18 | 0.08 / 0.14 | 0.34 / 0.75 |
-
-The FQFold archives are 50.9–56.2% of their original gzip sizes. Median peak RSS
-during compression was 630–640 MiB for FQFold and 1,357–1,364 MiB for upstream.
-The FQFold commands created only the requested output files. The upstream gzip
-input path also staged a plain FASTQ copy.

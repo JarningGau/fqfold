@@ -6,13 +6,21 @@ use flate2::{Compression, bufread::MultiGzDecoder, write::GzEncoder};
 use thiserror::Error;
 use zstd::zstd_safe::CParameter;
 
+mod ecc;
 mod ordered;
 mod transform;
 
+pub use ecc::{
+    AuditReport, DEFAULT_ECC_PARITY, DamagedStripe, MAX_ECC_PARITY, audit_archive, repair_archive,
+};
 use ordered::process_ordered;
 
 const MAGIC: &[u8; 8] = b"FQFOLD\0\0";
-const FORMAT_VERSION: u32 = 1;
+const FORMAT_VERSION: u32 = 2;
+const ECC_ENABLED: u32 = 1;
+const HEADER_BYTES: usize = 24;
+const ECC_HEADER_BYTES: usize = HEADER_BYTES + 12;
+const BLOCK_HEADER_BYTES: usize = 20;
 const BUFFER_SIZE: usize = 256 * 1024;
 const MIB: usize = 1024 * 1024;
 pub const DEFAULT_GZIP_LEVEL: u32 = 5;
@@ -33,6 +41,12 @@ pub enum FqFoldError {
 
     #[error("Invalid FASTQ input: {0}")]
     InvalidFastq(String),
+
+    #[error("Cannot unpack ECC archive. Use `fqfold audit` and `fqfold repair`: {0}")]
+    EccUnpack(#[source] Box<FqFoldError>),
+
+    #[error("archive has no ECC. Repair requires an archive packed with --ecc")]
+    NoEcc,
 }
 
 #[derive(Debug, Clone)]
@@ -42,6 +56,8 @@ pub struct CompressOptions {
     pub threads: usize,
     /// Approximate memory budget for blocks in flight and codec workspaces.
     pub max_mem_mb: u64,
+    /// Parity slices per stripe (0 disables ECC).
+    pub ecc_parity: u32,
 }
 
 impl Default for CompressOptions {
@@ -51,6 +67,7 @@ impl Default for CompressOptions {
             block_records: 50_000,
             threads: default_threads(),
             max_mem_mb: 1024,
+            ecc_parity: 0,
         }
     }
 }
@@ -143,10 +160,37 @@ pub fn compress_fastq_reader_to_writer(
     out: &mut impl Write,
     opts: &CompressOptions,
 ) -> Result<(), FqFoldError> {
+    if opts.ecc_parity > MAX_ECC_PARITY {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("ECC parity must be 0–{MAX_ECC_PARITY}"),
+        )
+        .into());
+    }
+    if opts.ecc_parity == 0 {
+        return write_archive(input, out, opts);
+    }
+    let mut out = ecc::ParityWriter::new(out, opts.ecc_parity)?;
+    write_archive(input, &mut out, opts)?;
+    out.finish()
+}
+
+fn write_archive(
+    input: impl Read + Send,
+    out: &mut impl Write,
+    opts: &CompressOptions,
+) -> Result<(), FqFoldError> {
     out.write_all(MAGIC)?;
     out.write_all(&FORMAT_VERSION.to_le_bytes())?;
     out.write_all(&opts.block_records.to_le_bytes())?;
     out.write_all(&opts.zstd_level.to_le_bytes())?;
+    let flags = if opts.ecc_parity == 0 { 0 } else { ECC_ENABLED };
+    out.write_all(&flags.to_le_bytes())?;
+    if opts.ecc_parity != 0 {
+        out.write_all(&(ecc::SLICE_BYTES as u32).to_le_bytes())?;
+        out.write_all(&(ecc::DATA_SLICES as u32).to_le_bytes())?;
+        out.write_all(&opts.ecc_parity.to_le_bytes())?;
+    }
 
     let budget = memory_bytes(opts.max_mem_mb);
     // Higher zstd levels allocate more workspace independently of block size.
@@ -165,9 +209,12 @@ pub fn compress_fastq_reader_to_writer(
         || read_fastq_block(&mut input, opts.block_records.max(1), block_bytes),
         |block| encode_block(block, opts.zstd_level),
         |block| {
-            out.write_all(&block.records.to_le_bytes())?;
-            out.write_all(&(block.compressed.len() as u64).to_le_bytes())?;
-            out.write_all(&block.container_size.to_le_bytes())?;
+            let mut header = [0; BLOCK_HEADER_BYTES];
+            header[..4].copy_from_slice(&block.records.to_le_bytes());
+            header[4..12].copy_from_slice(&(block.compressed.len() as u64).to_le_bytes());
+            header[12..].copy_from_slice(&block.container_size.to_le_bytes());
+            out.write_all(&header)?;
+            out.write_all(&crc32fast::hash(&header).to_le_bytes())?;
             out.write_all(&block.compressed)?;
             out.flush()?;
             records += u64::from(block.records);
@@ -278,15 +325,23 @@ pub fn decompress_fastq_reader_to_writer_with_options(
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "gzip level must be 0–9").into());
     }
     let mut archive = ArchiveReader::new(BufReader::with_capacity(BUFFER_SIZE, input))?;
+    let archive_parity = archive.parity;
+    let ecc_error = |error| {
+        if archive_parity == 0 {
+            error
+        } else {
+            FqFoldError::EccUnpack(Box::new(error))
+        }
+    };
     let workers = worker_count(opts.threads, memory_bytes(opts.max_mem_mb) / (64 * MIB));
     let mut plain_bytes = 0_u64;
     let mut records = 0_u64;
     process_ordered(
         workers,
-        || archive.next_block(),
+        || archive.next_block().map_err(ecc_error),
         |block| {
             let count = block.records;
-            let plain = decode_block(block)?;
+            let plain = decode_block(block).map_err(ecc_error)?;
             let bytes = plain.len() as u64;
             let output = match opts.gzip_level {
                 Some(level) => gzip_member(&plain, level)?,
@@ -304,7 +359,9 @@ pub fn decompress_fastq_reader_to_writer_with_options(
     )?;
 
     if archive.totals != Some((records, plain_bytes)) {
-        return Err(corrupted("record count or decompressed size mismatch"));
+        return Err(ecc_error(corrupted(
+            "record count or decompressed size mismatch",
+        )));
     }
     if let (0, Some(level)) = (records, opts.gzip_level) {
         out.write_all(&gzip_member(&[], level)?)?;
@@ -320,8 +377,24 @@ fn gzip_member(plain: &[u8], level: u32) -> Result<Vec<u8>, FqFoldError> {
 }
 
 struct ArchiveReader<R> {
-    input: R,
+    input: ProtectedReader<R>,
+    parity: u32,
     totals: Option<(u64, u64)>,
+}
+
+struct ProtectedReader<R> {
+    input: R,
+    seal: Option<ecc::Seal>,
+}
+
+impl<R: Read> Read for ProtectedReader<R> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        let count = self.input.read(bytes)?;
+        if let Some(seal) = &mut self.seal {
+            seal.update(&bytes[..count]);
+        }
+        Ok(count)
+    }
 }
 
 struct CompressedBlock {
@@ -330,33 +403,66 @@ struct CompressedBlock {
     compressed: Vec<u8>,
 }
 
-impl<R: BufRead> ArchiveReader<R> {
+fn read_header(input: &mut impl Read) -> Result<(u32, Option<ecc::Seal>), FqFoldError> {
+    let mut bytes = [0; ECC_HEADER_BYTES];
+    input.read_exact(&mut bytes[..12])?;
+    let mut signature = &bytes[8..12];
+    if &bytes[..8] != MAGIC || read_u32(&mut signature)? != FORMAT_VERSION {
+        return Err(FqFoldError::UnsupportedFormat);
+    }
+    input.read_exact(&mut bytes[12..HEADER_BYTES])?;
+    let mut flags = &bytes[20..HEADER_BYTES];
+    match read_u32(&mut flags)? {
+        0 => return Ok((0, None)),
+        ECC_ENABLED => {}
+        _ => return Err(corrupted("unknown FF v2 header flags")),
+    }
+    input.read_exact(&mut bytes[HEADER_BYTES..])?;
+    let mut geometry = &bytes[HEADER_BYTES..];
+    let slice_bytes = read_u32(&mut geometry)?;
+    let data_slices = read_u32(&mut geometry)?;
+    let parity = read_u32(&mut geometry)?;
+    if slice_bytes != ecc::SLICE_BYTES as u32
+        || data_slices != ecc::DATA_SLICES as u32
+        || !(1..=MAX_ECC_PARITY).contains(&parity)
+    {
+        return Err(corrupted("invalid FF v2 ECC geometry"));
+    }
+    let mut seal = ecc::Seal::default();
+    seal.update(&bytes);
+    Ok((parity, Some(seal)))
+}
+
+impl<R: Read> ArchiveReader<R> {
     fn new(mut input: R) -> Result<Self, FqFoldError> {
-        let mut magic = [0; MAGIC.len()];
-        input.read_exact(&mut magic)?;
-        if &magic != MAGIC || read_u32(&mut input)? != FORMAT_VERSION {
-            return Err(FqFoldError::UnsupportedFormat);
-        }
-        let mut header_options = [0; 8];
-        input.read_exact(&mut header_options)?;
+        let (parity, seal) = read_header(&mut input)?;
         Ok(Self {
-            input,
+            input: ProtectedReader { input, seal },
+            parity,
             totals: None,
         })
     }
 
     fn next_block(&mut self) -> Result<Option<CompressedBlock>, FqFoldError> {
-        let records = read_u32(&mut self.input)?;
+        let mut header = [0; BLOCK_HEADER_BYTES];
+        self.input.read_exact(&mut header[..4])?;
+        let records = u32::from_le_bytes(header[..4].try_into().unwrap());
         if records == 0 {
             self.totals = Some((read_u64(&mut self.input)?, read_u64(&mut self.input)?));
-            if !self.input.fill_buf()?.is_empty() {
-                return Err(corrupted("trailing bytes after archive footer"));
+            if let Some(seal) = self.input.seal.take() {
+                ecc::verify_tail(&mut self.input.input, seal.locator(self.parity))?;
             }
+            reject_trailing_bytes(&mut self.input.input)?;
             return Ok(None);
         }
 
-        let compressed_size = read_u64(&mut self.input)?;
-        let container_size = read_u64(&mut self.input)?;
+        self.input.read_exact(&mut header[4..])?;
+        if read_u32(&mut self.input)? != crc32fast::hash(&header) {
+            return Err(corrupted("block header CRC mismatch"));
+        }
+        let mut sizes = &header[4..];
+        let compressed_size = read_u64(&mut sizes)?;
+        let container_size = read_u64(&mut sizes)?;
         if compressed_size == 0 {
             return Err(corrupted("empty compressed block"));
         }
@@ -373,6 +479,13 @@ impl<R: BufRead> ArchiveReader<R> {
             compressed,
         }))
     }
+}
+
+fn reject_trailing_bytes(input: &mut impl Read) -> Result<(), FqFoldError> {
+    if input.take(1).read_to_end(&mut Vec::new())? != 0 {
+        return Err(corrupted("trailing bytes after archive footer"));
+    }
+    Ok(())
 }
 
 fn decode_block(block: CompressedBlock) -> Result<Vec<u8>, FqFoldError> {

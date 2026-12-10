@@ -11,6 +11,8 @@ The field-splitting approach was inspired by the
 - `pack` reads plain FASTQ, gzip, or BGZF and writes `.ff`.
 - `unpack` writes plain FASTQ or gzip-compressed FASTQ.
 - `test` compares the restored FASTQ byte for byte against the decoded input.
+- `audit` checks archive integrity and locates damaged ECC slices.
+- `repair` uses ECC to restore a damaged archive to a new file.
 
 Compression splits four-line FASTQ records into ID, sequence, plus, and quality
 streams. It packs common sequence and quality patterns before zstd compression.
@@ -20,15 +22,17 @@ Gzip input is decoded as it is read.
 
 ## Static Linux binary
 
-Build a portable static Linux x86_64 binary with Cargo Zigbuild.
+Build and publish a portable static Linux x86_64 binary with Cargo Zigbuild.
 
 ```bash
 # needs global rust + cargo-zigbuild, and zig on PATH (e.g. from pixi env)
 PATH="$HOME/.cargo/bin:$PWD/.pixi/envs/default/bin:$PATH" \
-  cargo zigbuild --locked --release --target x86_64-unknown-linux-musl -p fqfold-cli
+  bash scripts/publish-dist.sh
 ```
 
-The executable is written to `target/x86_64-unknown-linux-musl/release/fqfold`.
+The script publishes `dist/fqfold-v<VERSION>-x86_64-linux`, using the Cargo
+workspace version reported by `fqfold --version`. For version `0.1.0`, run
+`./dist/fqfold-v0.1.0-x86_64-linux --version` to verify the published binary.
 
 ## Usage
 
@@ -50,6 +54,32 @@ fqfold test reads.fq.gz
 With no output argument, `fqfold pack reads.fq.gz` derives `reads.fq.ff`.
 Use `fqfold unpack reads.fq.ff -` to stream plain FASTQ to a downstream tool.
 FQFold refuses to overwrite existing output files when given a file path.
+
+### Cold backups with ECC
+
+```bash
+fqfold pack --ecc reads.fq.gz reads.ff
+fqfold audit reads.ff
+
+# If the audit reports repairable damage:
+fqfold repair reads.ff -o reads.fixed.ff
+fqfold unpack reads.fixed.ff restored.fq.gz
+```
+
+ECC is off by default. `--ecc` adds about 3.13% to large archives and covers
+two damaged 64 KiB slices per stripe. Use `--ecc-parity 1` through
+`--ecc-parity 16` to choose a different budget, or `--ecc-parity 0` to
+disable ECC. Small archives can see higher relative overhead. ECC packing
+uses temporary disk space approximately equal to the ECC region. Set
+`TMPDIR` to a location with sufficient space if needed.
+
+`audit` exits with a nonzero status on damage. For a healthy archive packed
+without ECC, it verifies decoding and reports `no ECC`. Repair requires an
+ECC archive and a new output path, and leaves the source untouched. ECC
+covers localized corruption. Keep a second copy for whole-disk loss.
+
+These commands use FF v2. Existing FF v1 files require an FF v1 build to
+decode them before they can be repacked.
 
 ### Recommended options
 

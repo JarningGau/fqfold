@@ -6,13 +6,14 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use fqfold::{
-    CompressOptions, DEFAULT_GZIP_LEVEL, DecompressOptions, compress_fastq_reader_to_writer,
+    AuditReport, CompressOptions, DEFAULT_ECC_PARITY, DEFAULT_GZIP_LEVEL, DecompressOptions,
+    FqFoldError, MAX_ECC_PARITY, audit_archive, compress_fastq_reader_to_writer,
     decompress_fastq_reader_to_writer, decompress_fastq_reader_to_writer_with_options,
-    fastq_input_reader, is_gzip_path, open_fastq_input,
+    fastq_input_reader, is_gzip_path, open_fastq_input, repair_archive,
 };
 
 #[derive(Parser, Debug)]
-#[command(name = "fqfold", about = "Portable lossless FASTQ compressor")]
+#[command(name = "fqfold", version, about = "Portable lossless FASTQ compressor")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -47,6 +48,22 @@ enum Command {
         /// Approximate memory budget in MiB
         #[arg(long, default_value_t = CompressOptions::default().max_mem_mb)]
         max_mem_mb: u64,
+        /// Add Reed–Solomon redundancy with 2 parity slices per stripe
+        #[arg(long)]
+        ecc: bool,
+        /// Set parity slices per stripe (1–16 enables ECC, 0 disables it)
+        #[arg(long, value_parser = clap::value_parser!(u32).range(0..=i64::from(MAX_ECC_PARITY)))]
+        ecc_parity: Option<u32>,
+    },
+
+    /// Check an FF archive and report damaged ECC stripes and slices
+    Audit { input: PathBuf },
+
+    /// Repair an ECC archive into a new file
+    Repair {
+        input: PathBuf,
+        #[arg(short, long)]
+        output: PathBuf,
     },
 
     /// Unpack an .ff archive to plain or gzipped FASTQ
@@ -89,6 +106,8 @@ fn run(command: Command) -> Result<()> {
             level,
             block_records,
             max_mem_mb,
+            ecc,
+            ecc_parity,
         } => {
             let output = paths.destination(default_packed_output);
             let opts = CompressOptions {
@@ -96,6 +115,7 @@ fn run(command: Command) -> Result<()> {
                 block_records,
                 threads,
                 max_mem_mb,
+                ecc_parity: ecc_parity.unwrap_or(if ecc { DEFAULT_ECC_PARITY } else { 0 }),
             };
             paths.transcode(&output, |input, out| {
                 let input = fastq_input_reader(input, is_gzip_path(&paths.input))?;
@@ -128,8 +148,16 @@ fn run(command: Command) -> Result<()> {
                     .then_some(gzip_level.unwrap_or(DEFAULT_GZIP_LEVEL)),
             };
             paths.transcode(&output, |input, out| {
-                decompress_fastq_reader_to_writer_with_options(input, out, &opts)?;
-                Ok(())
+                decompress_fastq_reader_to_writer_with_options(input, out, &opts).map_err(
+                    |error| match error {
+                        FqFoldError::UnsupportedFormat | FqFoldError::Corrupted(_) => {
+                            anyhow::anyhow!(error).context(
+                                "cannot unpack FF archive. For damage, use `fqfold audit` and `fqfold repair`",
+                            )
+                        }
+                        error => error.into(),
+                    },
+                )
             })?;
             if !is_stdio(&output) {
                 eprintln!(
@@ -140,8 +168,56 @@ fn run(command: Command) -> Result<()> {
             }
             Ok(())
         }
+        Command::Audit { input } => run_audit(&input),
+        Command::Repair { input, output } => {
+            if is_stdio(&input) || is_stdio(&output) {
+                bail!("repair requires input and output file paths");
+            }
+            repair_archive(&input, &output)
+                .with_context(|| format!("repair {} to {}", input.display(), output.display()))?;
+            eprintln!("repaired: {} -> {}", input.display(), output.display());
+            Ok(())
+        }
         Command::Test { input } => run_test(&input),
     }
+}
+
+fn run_audit(input: &Path) -> Result<()> {
+    if is_stdio(input) {
+        bail!("audit requires an input file path");
+    }
+    let file = File::open(input).with_context(|| format!("open {}", input.display()))?;
+    let report = audit_archive(file, |damage| {
+        let status = if damage.repairable {
+            "repairable"
+        } else {
+            "exceeds parity budget"
+        };
+        println!(
+            "stripe {}: data slices {:?}, parity slices {:?} ({status})",
+            damage.index, damage.data_slices, damage.parity_slices
+        );
+    })?;
+    match report {
+        AuditReport::NoEcc => println!("audit ok (no ECC)"),
+        AuditReport::Ecc {
+            total_stripes,
+            damaged_stripes: 0,
+            ..
+        } => println!("audit ok ({total_stripes} ECC stripes)"),
+        AuditReport::Ecc {
+            total_stripes,
+            damaged_stripes,
+            damaged_slices,
+            unrecoverable_stripes,
+        } => {
+            println!(
+                "{damaged_stripes} damaged stripes out of {total_stripes}, {damaged_slices} damaged slices, {unrecoverable_stripes} stripes over parity budget"
+            );
+            bail!("audit found archive damage");
+        }
+    }
+    Ok(())
 }
 
 impl Paths {

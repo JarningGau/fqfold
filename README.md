@@ -13,6 +13,7 @@ The field-splitting approach was inspired by the
 - `unpack` writes plain FASTQ or gzip-compressed FASTQ.
 - `audit` checks archive integrity and locates damaged slices and ECC metadata.
 - `repair` uses ECC to restore a damaged archive to a new file.
+- `salvage` writes verified FASTQ blocks even when exact repair fails.
 
 Compression splits four-line FASTQ records into ID, sequence, and quality
 streams. It models regular read names, similar sequences, and quality
@@ -35,8 +36,8 @@ The script writes the binary to `dist/fqfold-v<VERSION>-x86_64-linux`
 using the Cargo workspace version.
 
 ```bash
-./dist/fqfold-v2.0.0-x86_64-linux --version
-./dist/fqfold-v2.0.0-x86_64-linux --help
+./dist/fqfold-v2.1.0-x86_64-linux --version
+./dist/fqfold-v2.1.0-x86_64-linux --help
 ```
 
 ## Usage
@@ -87,6 +88,31 @@ The current binary also reads, audits, and repairs FF v2 archives with
 their original ECC layout. Repack the restored FASTQ with `--ecc` to get
 the redundant metadata in FF v3. Keep a second copy for whole-disk loss.
 
+### Recover reads when repair fails
+
+```bash
+fqfold salvage damaged.ff -o recovered.fastq --report recovery.json
+```
+
+Use a seekable FF v2 or v3 input and a new plain FASTQ output path, or
+`-o -` for stdout. The JSON file is optional. The archive stays unchanged.
+Salvage tries ECC stripe by stripe, scans past damage and verifies each
+block header CRC, zstd content checksum and decoded records before writing.
+It keeps repeated reads in their original order. Check the exit status
+before using the output.
+
+| Exit | Meaning |
+|---:|---|
+| 0 | Complete FASTQ recovery, including a verified empty archive |
+| 3 | Partial recovery or uncertain completeness. Keep the recovered reads |
+| 1 | No verified reads or a fatal error. No new named FASTQ is retained |
+| 2 | Invalid command usage |
+
+The stderr summary and JSON report distinguish recovered and skipped byte
+ranges, metadata damage and unknown record counts. A complete FASTQ result
+can still come from a damaged archive. See the [salvage report](SALVAGE_REPORT.md)
+for validation results and [format notes](docs/FORMAT.md#85-salvage) for limits.
+
 ### Recommended options
 
 The CLI defaults to `--level 6` for `pack`, one worker for both commands,
@@ -111,7 +137,7 @@ that version's plain FASTQ output into the current version's `pack`.
 
 ## Benchmark
 
-The [fault-injection benchmark](docs/FAULT_BENCHMARK.md) describes seven
+The [fault-injection benchmark](docs/FAULT_BENCHMARK.md) describes nine
 damage models and shows the measured ECC boundary, metadata redundancy and
 partial read recovery. Each run produces an offline `index.html` report,
 publication figures and TSV data.

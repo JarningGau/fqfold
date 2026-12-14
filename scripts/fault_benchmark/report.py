@@ -173,20 +173,24 @@ def recovery(folder, kind, rows):
         repaired,
         "exact",
     )
-    body += workflow_details(folder, direct, repaired)
+    salvaged = by_method(rows, "salvage")
+    if salvaged:
+        result += f"，salvage 完整恢复 {ratio(salvaged, 'full_fastq_recovery')}"
+    body += workflow_details(folder, direct, repaired, salvaged)
     return title, question, result, description, body
 
 
-def workflow_details(folder, direct, repaired):
+def workflow_details(folder, direct, repaired, salvaged):
     body = ""
     for method, batch, label, english in [
         ("direct", direct, "直接解包", "Direct unpack"),
         ("repair", repaired, "审计并修复", "ECC repair"),
+        ("salvage", salvaged, "按块抢救", "Salvage"),
     ]:
         if not batch:
             continue
         graphs = ""
-        if method == "direct" or any(
+        if method != "repair" or any(
             r["full_fastq_recovery"] != r["exact"] for r in batch
         ):
             graphs += matrix(
@@ -233,7 +237,7 @@ def streams(folder, failed):
         "直接解包报错前输出了多少正确 reads？",
         f"{len(failed)} 次失败中，{partial} 次输出部分，{complete} 次输出全部",
         f"只看返回失败的直接解包，逐条对照参考 FASTQ。{empty} 次没有输出正确 reads。"
-        "即使所有 reads 都已输出，后续校验仍可能失败。当前缺少 salvage 命令，这里只统计标准输出。",
+        "即使所有 reads 都已输出，后续校验仍可能失败。这里只统计直接解包的标准输出。",
         panel(graph, "按正确 reads 的覆盖程度对失败进程计数"),
     )
 
@@ -339,7 +343,7 @@ def dataset_report(out, name, rows, index):
     检出按实际损伤次数统计。精确修复只统计启用 ECC 的试验，要求归档 SHA-256 一致且 FASTQ 完整。</p>
     {design_table(direct_damage, repair) if direct_damage else "<p>本组只有无损对照。</p>"}
     <h3 id="results-{index}">结果总览</h3>
-    <p>每次损伤先直接解包，再对启用 ECC 的归档尝试修复。<strong class="{"alert" if silent else ""}">静默损坏 {silent} 次。</strong></p>"""
+    <p>每次损伤分别评估各恢复流程，启用 ECC 时也尝试精确修复。<strong class="{"alert" if silent else ""}">静默损坏 {silent} 次。</strong></p>"""
     overview = "<table><tr><th>试验</th><th>要回答的问题</th><th>实测结果</th></tr>"
     body = ""
     for k, (title, question, result, description, content) in enumerate(sections):

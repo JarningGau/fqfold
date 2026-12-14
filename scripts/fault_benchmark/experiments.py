@@ -11,11 +11,15 @@ MODELS = {
     "distributed": ["2x128", "4x128", "8x128", "16x128"],
     "stripe": ["p-1", "p", "p+1"],
     "metadata": METADATA,
+    "mixed": ["2"],
+    "false-header": ["1"],
     "block": ["1", "2", "4"],
     "truncate": ["1", "65536", "0.001", "0.01", "0.1"],
 }
 # Action and motivation for each model, in the order used by the report.
 DESIGN = {
+    "mixed": ("多条带损伤", "验证一条带超限时仍能纠正其他条带"),
+    "false-header": ("植入伪块头", "验证扫描拒绝伪帧并继续恢复后续块"),
     "bit": ("随机翻转单个位", "检查微小改动能否被发现和修复"),
     "burst": ("连续覆盖一段字节", "观察连续损伤扩大后，修复能否覆盖整个区间"),
     "distributed": ("分散覆盖多段字节", "检查多处小损伤能否耗尽同一条带的纠错能力"),
@@ -38,7 +42,7 @@ COPIES = {"primary": "Primary", "redundant": "Backup", "both": "Both"}
 
 def scenarios(levels, parity):
     for model, values in levels.items():
-        if model == "stripe" and not parity:
+        if model in ("stripe", "mixed") and not parity:
             continue
         boundary = {"p-1": parity - 1, "p": parity, "p+1": parity + 1}
         for val in dict.fromkeys(str(boundary.get(v, v)) for v in values):
@@ -75,6 +79,10 @@ def condition(row):
         size = int(level)
         amount = f"{size // 1024} KiB" if size % 1024 == 0 else f"{size} B"
         return ("Burst" if model == "burst" else "Tail cut") + f" · {amount}"
+    if model == "mixed":
+        return f"Mixed · {level} stripes"
+    if model == "false-header":
+        return "False header"
     unit = {"block": "block", "bit": "bit flip", "stripe": "slice"}[model]
     return f"{level} {unit}" + ("" if level == "1" else "s")
 

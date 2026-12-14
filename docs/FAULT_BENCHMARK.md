@@ -6,6 +6,10 @@ recovery commands. It neither links to the Rust library nor changes the archive
 format. See [FORMAT.md, section 8](FORMAT.md#8-optional-stripe-ecc) for the
 ECC layout and [BENCHMARK.md](BENCHMARK.md) for compression measurements.
 
+For FQFold 2.1.0, see the [salvage validation report](../SALVAGE_REPORT.md)
+and the [record-level results](salvage-results/). The 2.0.0 observations
+below describe the earlier two-workflow experiment.
+
 ## What did we test?
 
 Start with the per-run **`index.html`**. The first table gives the action,
@@ -23,15 +27,17 @@ FASTQ and read recovery measurements. Datasets have separate sections.
 | Whole blocks | Destroy a compressed block including its header | How much of the read stream survives? |
 | Single stripe | Change one byte in each of p − 1, p or p + 1 slices | Where does exact repair stop working? |
 | Metadata | Target fields and one or both redundant copies | Which changes are detected, and when does a surviving copy suffice? |
+| Mixed stripes | Exceed parity in one stripe and damage another within budget | Can salvage still use local ECC? |
+| False header | Plant a CRC-valid decoy with invalid frame data | Does the scan reject it and resume at a real block? |
 
-The first four damage models use only file length. The last three target
+The first four damage models use only file length. The last five target
 FF v3 structures. Each changed archive contributes one audit observation,
-one direct unpack, and, when ECC is enabled, one repair attempt. Exact repair
+one direct unpack, one salvage run and, with ECC, one repair attempt. Exact repair
 requires a byte-identical FF and successful recovery of all FASTQ records.
 
-## Smoke observations on 2026-12-14
+## Historical 2.0.0 smoke observations on 2026-12-14
 
-The [default smoke run](#run-it) used FQFold 2.0.0, Python 3.12.16 and Matplotlib
+The original smoke run used FQFold 2.0.0, Python 3.12.16 and Matplotlib
 3.11.2 with seed 20261214. The parity-zero archive was 702,987 bytes. The
 run produced 333 workflow rows, including 9 healthy rows and 4 rows for
 the two zero-edit stripe controls. All controls restored all 4,800 reads.
@@ -87,7 +93,7 @@ all original reads can still be followed by an error exit.
 
 ![Correct reads in failed direct unpack streams](../figures/fault-benchmark/streams.svg)
 
-## Real-data spot check
+## Historical 2.0.0 real-data spot check
 
 The 1,000,000-read `M3_R1.fq.gz` run used p = 2 and one trial per condition.
 All six changes were detected. Repair restored both the archive and FASTQ
@@ -98,8 +104,8 @@ targets. It gives one observation per condition.
 
 ## Run it
 
-Use the locked Python and Matplotlib environment in `benchmark/` and GNU `cp`
-on Linux. From the repository root, `pixi run --locked --manifest-path
+Use the locked Python and Matplotlib environment in `benchmark/` with GNU
+`cp` and `/usr/bin/time` on Linux. From the repository root, `pixi run --locked --manifest-path
 benchmark/pixi.toml` installs that environment and runs the commands below.
 The default executable is the current Cargo release in `dist/`. Use
 `--binary target/release/fqfold` after `cargo build --locked --release` to
@@ -116,9 +122,9 @@ pixi run --locked --manifest-path benchmark/pixi.toml \
 Smoke mode creates 4,800 deterministic 128-base reads, with repeated full
 names and nonempty plus lines. Level 1 and 600 records per block give eight
 blocks. Every selected parity has one healthy control. Each damage scenario
-runs twice by default, using the same archive for both workflows.
+runs twice by default, using the same archive for all workflows.
 
-To reproduce the real-data spot check with the local dataset, run
+To repeat the earlier real-data conditions with all three workflows, run
 
 ```bash
 pixi run --locked --manifest-path benchmark/pixi.toml \
@@ -143,9 +149,9 @@ pixi run --locked --manifest-path benchmark/pixi.toml \
   --tmp /scratch/fqfold --out target/fault-full
 ```
 
-Omit `--models` for all seven. One `--severity` per model replaces that
+Omit `--models` for all nine. One `--severity` per model replaces that
 model's defaults. Parity accepts 0 through 16. Pack and unpack use the
-requested thread count. Audit and repair have no worker option. Parity zero
+requested thread count. Audit, repair and salvage have no worker option. Parity zero
 is always packed once per dataset for the storage baseline, even if excluded
 from the trial matrix.
 
@@ -163,7 +169,7 @@ pixi run --locked --manifest-path benchmark/pixi.toml \
 ### Resume and reproduce
 
 Repeat the same command with `--resume`. Each completed injection and its
-paired workflows commit together to `checkpoint.sqlite`. A restart skips
+workflows commit together to `checkpoint.sqlite`. A restart skips
 completed trials, regenerates only archives with pending work and verifies
 their SHA-256 before continuing. A completed run can regenerate its tables
 and figures without rerunning the workflows. Use one process per output
@@ -189,7 +195,7 @@ Scratch files are removed on normal exit.
 ## Fault models
 
 The first four models need only the file length. All byte offsets refer to
-the healthy archive, including its ECC region. Except for bit flips and
+the healthy archive, including its ECC region. Except for bit flips, decoy frame bytes and
 truncation, the injector inverts each targeted byte so that every intended
 byte changes.
 
@@ -202,8 +208,10 @@ byte changes.
 | `stripe` | One random byte in each of N distinct physical slices of one eligible stripe | p-1, p, p+1 | same |
 | `metadata` | One byte per selected copy, target names below | all applicable | same |
 | `block` | Random whole blocks including their 24-byte headers and compressed frames | 1 | 1, 2, 4 |
+| `mixed` | p + 1 edits in distinct data slices of stripe 0, one edit in each additional selected stripe | 2 stripes if available | 2 stripes |
+| `false-header` | Break a non-final block header, insert a decoy inside it and damage all parity slices of its stripe to force scanning | 1 | 1 |
 
-The last three models parse the healthy FF v3 layout first. Metadata targets
+The last five models parse the healthy FF v3 layout first. Metadata targets
 are `header` (magic or version), `hints` (record or level hint), `totals`,
 `block-header`, `locator-primary`, `locator-redundant`, `locator-both`,
 `table-primary`, `table-redundant` and `table-both`. Paired edits hit the same
@@ -239,11 +247,12 @@ attempts repair when ECC is enabled, then unpacks any successful repair.
 A failed repair contributes zero recovered reads to that workflow. It has
 no bearing on what direct unpack emitted.
 
-FQFold currently lacks `salvage`. Both direct and ECC-assisted salvage are
-unavailable. No salvage success rate is inferred. A failed stream may still
-contain valid reads, even an entire FASTQ if later ECC checks fail. Those
-bytes are experimental observations and should not be trusted without an
-independent reference.
+**Salvage** runs `salvage INPUT -o - --report FILE` on the same input.
+The runner records complete, partial and failed outcomes as `ok`, `partial`
+and `failed`, independently compares the emitted stream, and checks the
+reported counts and status. All three workflows retain output measurements
+even on failure. A failed direct unpack may have written every read before
+an ECC check failed.
 
 An identical SHA-256 of the canonical and emitted FASTQ is a fast path.
 Otherwise ordered subsequences are checked record by record. Complex cases
@@ -253,34 +262,45 @@ multiplicity even when names or whole records repeat.
 - **Correct** counts the maximum in-order exact matches. **Reordered**
   counts other exact matches up to the original multiplicity. Excess copies
   of an exact record are **duplicates**.
-- **Incorrect** pairs remaining changed records with unmatched originals by
-  full name, up to the available count. Other emitted records are
-  **unexpected**. Other originals are **missing**. A changed name can thus
-  cause one missing and one unexpected read. An incomplete four-line tail
-  is recorded separately in `malformed_records`.
-- Read recovery, missing and incorrect rates each divide the corresponding
-  count by original reads. Reordered reads are excluded from correct reads.
-  These rates describe the emitted records even when the process failed.
+- **Incorrect** counts emitted records without an exact reference match,
+  excluding excess copies tracked separately. These include changed fields
+  paired by full name up to unmatched original multiplicity, and the
+  **unexpected** subset with no such partner. Other unmatched originals
+  are **missing**. Incomplete four-line tails count as `malformed_records`.
+- `read_recovery_rate` and `missing_read_rate` divide by original records.
+  `incorrect_read_rate` divides incorrect records by recovered records.
+  A zero denominator gives `NA`. The runner requires nonempty input.
+- `recoverable_fraction` uses the healthy block record counts and edit
+  offsets, independently of CLI output. Discount edits in locally correctable
+  stripes and count every block intersecting residual edits as lost. For
+  truncation count only blocks ending before or at the cut. `recovery_gap`
+  subtracts observed correct recovery from this fraction. This is a block
+  model, so a change to unused bits could leave a block readable. Cases
+  without a supported bound use `NA`.
 - `records_match` requires all original records in order and no extras or
-  malformed tail. Full FASTQ recovery additionally requires successful
-  unpack. Full archive recovery requires successful repair and an exact
+  malformed tail. Full FASTQ recovery additionally requires exit 0
+  from unpack or salvage. Full archive recovery requires successful repair and an exact
   SHA-256 match to the original FF. Require **both** for a complete repair.
 - Damage detection is the fraction of actually changed archives rejected by
   audit. Use one workflow per injection to avoid double counting. A missed
   hint change with identical reads is a detection miss.
-- Silent corruption means a successful unpack with wrong records, or a
+- Silent corruption means a successful unpack or salvage with wrong records, or a
   successful repair with a wrong FF digest. Explicit failures and any
   reported salvage omissions are excluded. A silent event is critical. It
   causes a nonzero benchmark exit after export, as do bad clean controls,
   missed targeted ECC damage and failed within-budget controlled repairs.
-  Unexpected process or system errors interrupt the run.
-- Runtime is wall time in seconds over unpack alone or audit, repair and
-  any subsequent unpack. Validation, hashing and injection are excluded.
+  Any incorrect, duplicate, malformed or out-of-order output is a violation,
+  including on partial runs. Salvage shortfalls against the block model also
+  fail the run. Unexpected process or system errors interrupt the run.
+- Runtime is wall time in seconds for unpack, salvage including its report,
+  or audit plus repair and any subsequent unpack. `peak_rss_kib` uses GNU
+  time per process and the maximum across sequential workflow stages.
+  Validation, hashing and injection are excluded.
   ECC overhead is `(archive_size - size_without_ecc) / size_without_ecc`.
 
 ## Reading the results
 
-- **Design and overview** show the seven selected models when all were
+- **Design and overview** show the nine selected models when all were
   exercised. Detection counts each changed archive once. Repair denominators
   include only ECC-enabled attempts. Zero-edit trials appear with controls.
 - **Main figures** isolate the audit misses, single-stripe boundary,
@@ -305,9 +325,10 @@ multiplicity even when names or whole records repeat.
 a given injection share a seed and audit result. `NA` marks unavailable
 values, including a digest comparison when no repaired file exists.
 `edits` contains JSON triples `[start, exclusive_end, XOR_mask]` with
-mask 0 denoting tail deletion. Block and stripe ID arrays are zero-based.
+mask 0 denoting tail deletion and hex strings denoting replacement bytes. Block and stripe ID arrays are zero-based.
 Headers count toward their block, tables toward their stripe, global
-locators toward no stripe. `corrupted_bytes` includes deleted bytes.
+locators toward no stripe. `corrupted_bytes` counts targeted bytes, including
+deletions and the full replacement span of each decoy.
 
 `summary.tsv` gives means and sample standard errors across trials within
 each dataset, parity, model, severity and workflow. One trial has undefined

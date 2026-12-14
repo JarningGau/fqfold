@@ -384,6 +384,54 @@ A damaged version 2 locator or table prevents repair.
   268 bytes per stripe and 28 bytes per archive at default parity. A short
   final stripe uses a full ECC entry.
 
+### 8.5 Salvage
+
+Salvage is a recovery operation on existing v2 and v3 files. It does not
+declare the input archive valid. The requirements for normal unpack, audit
+and repair remain unchanged.
+
+1. Establish FF identity through a supported header or validated ECC locator.
+   Use the ordinary locator selection first. A cut v3 tail can leave a
+   CRC-valid redundant locator at its own protected length. With neither
+   locator usable, try the header geometry and length, checking for a
+   valid table or plausible totals at predicted offsets. Inferred geometry
+   supplies no protected CRC.
+2. For each located stripe use the existing table selection, slice CRCs,
+   parity budget and recovery checks. Discard failed reconstructions. Raw
+   bytes from a stripe with unusable tables or excess damage remain eligible
+   for independent block validation. A failed slice can overlap multiple
+   blocks even if only one block changed.
+3. Scan forward across stripe boundaries. FF has no block signature. When a
+   header is lost, search for zstd magic and check the preceding 24 bytes.
+   Require the FF header CRC and size limits, exactly one checksummed zstd
+   frame, successful checksum verification during decompression, the exact
+   container size, valid transforms and complete FASTQ records. Require
+   identifiers beginning with `@` and equal sequence and quality lengths
+   excluding line endings. Write the entire verified block in physical order
+   or skip it. Never deduplicate by name or read content.
+4. Exclude the ECC tail from block scanning. In particular, parity can
+   contain copies of real blocks. If the tail cannot be located, use matching
+   totals at a block boundary and disallow resynchronization in the possible
+   parity region. This can sacrifice reads after combined damage and truncation.
+
+The CLI streams coalesced ranges to stderr and optionally to the JSON
+`ranges` array. `start` is inclusive and `end` exclusive in archive bytes.
+Each range has a status, reason and identified block count. A gap has
+`blocks=0` because it can hide an unknown number of headers. In `summary`,
+`total_blocks` counts identified blocks only. `ecc_recovered_blocks` counts
+blocks whose own bytes needed correction. A structurally readable frame
+without its required checksum is unverifiable. Failed frame, transform and
+FASTQ checks are irrecoverable.
+
+Totals are trusted when verified by covering slice checksums or the
+protected CRC, or corroborated by a continuous chain of CRC-checked headers
+and consistent restored sizes. A missing or inconsistent count yields JSON
+`null` for original and lost records. Exit 0 indicates complete FASTQ recovery,
+3 retains partial or uncertain output, 1 means failure and 2 means invalid
+usage. Checksums detect accidental damage. FF has no authenticated block
+identity, ordinal or per-record checksum to verify a deliberate substitution,
+reordering or the contents of a broken frame.
+
 ## 9. Conformance checklist for alternate implementations
 
 An FF decoder meets the following requirements.

@@ -81,16 +81,16 @@ def counts(
         original_reads=total,
         recovered_reads=recovered,
         correct_reads=correct,
-        incorrect_reads=incorrect,
+        incorrect_reads=incorrect + unexpected,
         missing_reads=missing,
         duplicate_reads=duplicate,
         unexpected_reads=unexpected,
         reordered_reads=reordered,
         malformed_records=malformed,
         records_match=int(total == correct == recovered and not malformed),
-        read_recovery_rate=correct / total,
-        missing_read_rate=missing / total,
-        incorrect_read_rate=incorrect / total,
+        read_recovery_rate=correct / total if total else None,
+        missing_read_rate=missing / total if total else None,
+        incorrect_read_rate=(incorrect + unexpected) / recovered if recovered else None,
     )
 
 

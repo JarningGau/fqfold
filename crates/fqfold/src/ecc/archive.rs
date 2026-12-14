@@ -1,5 +1,8 @@
 use super::*;
 
+mod salvage;
+pub use salvage::{SalvageRange, SalvageReport, salvage_archive};
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub enum AuditReport {
     #[default]

@@ -1,0 +1,61 @@
+{
+  "mode": "full",
+  "pack_options": [],
+  "binary": "/mnt/wsl/PHYSICALDRIVE2p1/fqfold/dist/fqfold-v2.1.0-x86_64-linux",
+  "version": "fqfold 2.1.0",
+  "binary_sha256": "2e51e363a81b9e0e17c4e723658ed866ce871d266f48ae50c67baf55f1d6ccdf",
+  "python": "3.12.16",
+  "matplotlib": "3.11.2",
+  "parity": [
+    2
+  ],
+  "levels": {
+    "stripe": [
+      "p-1",
+      "p",
+      "p+1"
+    ],
+    "mixed": [
+      "2"
+    ],
+    "metadata": [
+      "header",
+      "hints",
+      "totals",
+      "block-header",
+      "locator-primary",
+      "locator-redundant",
+      "locator-both",
+      "table-primary",
+      "table-redundant",
+      "table-both"
+    ],
+    "truncate": [
+      "1",
+      "0.15"
+    ],
+    "false-header": [
+      "1"
+    ],
+    "block": [
+      "1"
+    ]
+  },
+  "seed": 20261214,
+  "trials": 1,
+  "threads": 2,
+  "salvage": "local_ecc_and_scan",
+  "inputs": {
+    "/mnt/wsl/PHYSICALDRIVE2p1/fqfold/data/small-test/M3_R1.fq.gz": "2be3738dba6c44fc581924d6fca7b4245fbf0aad24d94250f80bd9a8f645b455"
+  },
+  "scripts": {
+    "report.py": "cc1a4c766aae6a8677a33d0f03ac69cca76d17b814cf0963347e3367fd3479d1",
+    "theme_nature.py": "58b0b2cff08814e45781b4f1ad4124d74ac51747a2729c301cd246bb6aa6ef72",
+    "report.html": "148e4142703d83655a49ddcb1254136c59d9d70bf580c3c4b46c28163d8489c5",
+    "run.py": "1924b0d7797dffc738669dd34d9faba7fda5c87bc7f0cadecb5202b855269c45",
+    "experiments.py": "0f85c02a5b6807138d254e295913640dad79a952b5183199a57a60375d74fd9b",
+    "plots.py": "cb48cecc40318659084b42233f3582320885b402ed1a3603ae04ba8ab2fc7172",
+    "records.py": "b79c8587d2655e77093a2dc90c41deca2609b5657d2181d4c6819a49ce990233",
+    "faults.py": "4ff71d39e9a3ebfed870086c138d1e2455a19e4fc178734350fe0206cab36c99"
+  }
+}

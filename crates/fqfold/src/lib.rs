@@ -15,8 +15,8 @@ mod transform;
 mod varint;
 
 pub use ecc::{
-    AuditReport, DEFAULT_ECC_PARITY, DamagedStripe, MAX_ECC_PARITY, MetadataCopy, audit_archive,
-    repair_archive,
+    AuditReport, DEFAULT_ECC_PARITY, DamagedStripe, MAX_ECC_PARITY, MetadataCopy, SalvageRange,
+    SalvageReport, audit_archive, repair_archive, salvage_archive,
 };
 use ordered::process_ordered;
 
@@ -561,19 +561,7 @@ impl<R: Read> ArchiveReader<R> {
         }
 
         self.input.read_exact(&mut header[4..])?;
-        if read_u32(&mut self.input)? != crc32fast::hash(&header) {
-            return Err(corrupted("block header CRC mismatch"));
-        }
-        let mut sizes = &header[4..];
-        let compressed_size = read_u64(&mut sizes)?;
-        let container_size = read_u64(&mut sizes)?;
-        if records > MAX_BLOCK_RECORDS
-            || container_size > MAX_CONTAINER_BYTES as u64
-            || compressed_size == 0
-            || compressed_size > zstd::zstd_safe::compress_bound(container_size as usize) as u64
-        {
-            return Err(corrupted("invalid block size"));
-        }
+        let (compressed_size, container_size) = block_sizes(&header, read_u32(&mut self.input)?)?;
         let mut compressed = Vec::new();
         (&mut self.input)
             .take(compressed_size)
@@ -587,6 +575,25 @@ impl<R: Read> ArchiveReader<R> {
             compressed,
         }))
     }
+}
+
+fn block_sizes(header: &[u8], crc: u32) -> Result<(u64, u64), FqFoldError> {
+    let records = read_u32(&mut &header[..4])?;
+    if crc != crc32fast::hash(header) {
+        return Err(corrupted("block header CRC mismatch"));
+    }
+    let mut sizes = &header[4..];
+    let compressed_size = read_u64(&mut sizes)?;
+    let container_size = read_u64(&mut sizes)?;
+    if records == 0
+        || records > MAX_BLOCK_RECORDS
+        || container_size > MAX_CONTAINER_BYTES as u64
+        || compressed_size == 0
+        || compressed_size > zstd::zstd_safe::compress_bound(container_size as usize) as u64
+    {
+        return Err(corrupted("invalid block size"));
+    }
+    Ok((compressed_size, container_size))
 }
 
 fn reject_trailing_bytes(input: &mut impl Read) -> Result<(), FqFoldError> {

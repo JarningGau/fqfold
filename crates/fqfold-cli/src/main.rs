@@ -9,7 +9,7 @@ use fqfold::{
     AuditReport, CompressOptions, DEFAULT_ECC_PARITY, DEFAULT_GZIP_LEVEL, DecompressOptions,
     FqFoldError, MAX_ECC_PARITY, audit_archive, compress_fastq_reader_to_writer,
     decompress_fastq_reader_to_writer_with_options, fastq_input_reader, is_gzip_path,
-    repair_archive,
+    repair_archive, salvage_archive,
 };
 
 #[derive(Parser, Debug)]
@@ -70,6 +70,21 @@ enum Command {
         output: PathBuf,
     },
 
+    /// Recover verified FASTQ blocks from a damaged archive, using local ECC when available
+    #[command(
+        after_help = "Exit codes: 0 complete, 3 partial (output kept), 1 failed, 2 usage error.\nRanges on stderr and in JSON are half-open archive byte offsets."
+    )]
+    Salvage {
+        /// Seekable FF input file
+        input: PathBuf,
+        /// New plain FASTQ file, or '-' for stdout
+        #[arg(short, long)]
+        output: PathBuf,
+        /// New JSON recovery report file
+        #[arg(long)]
+        report: Option<PathBuf>,
+    },
+
     /// Unpack an .ff archive and restore each separator as a bare plus line
     #[command(
         after_help = "If OUTPUT is omitted, remove the .ff suffix from INPUT or append .out.fq if\nthere is no .ff suffix. Append .gz if --gzip or --gzip-level is set.\nWhen INPUT is '-', OUTPUT defaults to stdout."
@@ -92,14 +107,17 @@ enum Command {
     },
 }
 
-fn main() {
-    if let Err(error) = run(Cli::parse().command) {
-        eprintln!("fqfold: {error:#}");
-        std::process::exit(1);
+fn main() -> std::process::ExitCode {
+    match run(Cli::parse().command) {
+        Ok(code) => code.into(),
+        Err(error) => {
+            eprintln!("fqfold: {error:#}");
+            std::process::ExitCode::FAILURE
+        }
     }
 }
 
-fn run(command: Command) -> Result<()> {
+fn run(command: Command) -> Result<u8> {
     match command {
         Command::Pack {
             paths,
@@ -131,7 +149,6 @@ fn run(command: Command) -> Result<()> {
                     fs::metadata(&output)?.len(),
                 )?;
             }
-            Ok(())
         }
         Command::Unpack {
             paths,
@@ -167,9 +184,13 @@ fn run(command: Command) -> Result<()> {
                     output.display()
                 );
             }
-            Ok(())
         }
-        Command::Audit { input } => run_audit(&input),
+        Command::Audit { input } => run_audit(&input)?,
+        Command::Salvage {
+            input,
+            output,
+            report,
+        } => return run_salvage(&input, &output, report.as_deref()),
         Command::Repair { input, output } => {
             if is_stdio(&input) || is_stdio(&output) {
                 bail!("repair requires input and output file paths");
@@ -177,9 +198,9 @@ fn run(command: Command) -> Result<()> {
             repair_archive(&input, &output)
                 .with_context(|| format!("repair {} to {}", input.display(), output.display()))?;
             eprintln!("repaired: {} -> {}", input.display(), output.display());
-            Ok(())
         }
     }
+    Ok(0)
 }
 
 fn run_audit(input: &Path) -> Result<()> {
@@ -336,4 +357,98 @@ fn report_compression(label: &str, input: &Path, output: &Path, archive_bytes: u
         output.display(),
     );
     Ok(())
+}
+
+fn run_salvage(input: &Path, output: &Path, report: Option<&Path>) -> Result<u8> {
+    if is_stdio(input) || report.is_some_and(is_stdio) {
+        bail!("salvage requires file paths for the archive and JSON report");
+    }
+    let source = File::open(input).with_context(|| format!("open {}", input.display()))?;
+    let mut file = if is_stdio(output) {
+        None
+    } else {
+        Some(
+            File::create_new(output)
+                .with_context(|| format!("create output {}", output.display()))?,
+        )
+    };
+    let mut json = None;
+    let result = (|| -> Result<u8> {
+        if let Some(path) = report {
+            let mut writer = BufWriter::new(
+                File::create_new(path)
+                    .with_context(|| format!("create report {}", path.display()))?,
+            );
+            writer.write_all(b"{\"ranges\":[")?;
+            json = Some(writer);
+        }
+        let mut stdout = io::stdout().lock();
+        let sink: &mut dyn Write = match &mut file {
+            Some(f) => f,
+            None => &mut stdout,
+        };
+        let mut first = true;
+        let r = salvage_archive(source, &mut BufWriter::new(sink), |range| {
+            eprintln!(
+                "{} bytes [{}..{}) blocks={} {}",
+                range.status, range.start, range.end, range.blocks, range.reason
+            );
+            if let Some(writer) = &mut json {
+                if !first {
+                    writer.write_all(b",")?;
+                }
+                first = false;
+                serde_json::to_writer(
+                    writer,
+                    &serde_json::json!({
+                        "start":range.start, "end":range.end, "blocks":range.blocks,
+                        "status":range.status, "reason":range.reason
+                    }),
+                )?;
+            }
+            Ok(())
+        })?;
+        let summary = serde_json::json!({
+            "status":r.status(), "total_blocks":r.total_blocks(), "intact_blocks":r.intact_blocks,
+            "ecc_recovered_blocks":r.ecc_recovered_blocks, "irrecoverable_blocks":r.irrecoverable_blocks,
+            "unverifiable_blocks":r.unverifiable_blocks, "gaps":r.gaps,
+            "recovered_records":r.recovered_records, "original_records":r.original_records,
+            "lost_records":r.lost_records(), "header":r.header, "locators":r.locators,
+            "footer":r.footer, "protected_crc":r.protected_crc,
+            "primary_tables_damaged":r.primary_tables_damaged, "redundant_tables_damaged":r.redundant_tables_damaged,
+            "unusable_tables":r.unusable_tables,"stripes_over_budget":r.stripes_over_budget,
+            "failed_restores":r.failed_restores, "damaged_parity_slices":r.damaged_parity_slices
+        });
+        eprintln!("salvage {}", r.status());
+        for (name, value) in summary.as_object().unwrap() {
+            if name != "status" {
+                eprintln!(
+                    "  {name}={}",
+                    if value.is_null() {
+                        "unknown".into()
+                    } else {
+                        value.to_string()
+                    }
+                );
+            }
+        }
+        if let Some(writer) = &mut json {
+            writeln!(writer, "],\"summary\":{summary}}}")?;
+            writer.flush()?;
+        }
+        Ok(if r.complete() {
+            0
+        } else if r.recovered_records == 0 {
+            1
+        } else {
+            3
+        })
+    })();
+    if let (Err(_), Some(path), Some(writer)) = (&result, report, json) {
+        remove_incomplete_output(path, writer.into_parts().0);
+    }
+    if let Some(f) = file.filter(|_| !matches!(result, Ok(0 | 3))) {
+        remove_incomplete_output(output, f);
+    }
+    result
 }

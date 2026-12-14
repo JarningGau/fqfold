@@ -11,6 +11,7 @@ use crate::{
 
 mod archive;
 pub use archive::{AuditReport, DamagedStripe, MetadataCopy, audit_archive, repair_archive};
+pub use archive::{SalvageRange, SalvageReport, salvage_archive};
 
 pub const DEFAULT_ECC_PARITY: u32 = 2;
 pub const MAX_ECC_PARITY: u32 = 16;
@@ -90,9 +91,14 @@ impl Locator {
     }
 
     fn redundant_offset(len: u64, parity: u32) -> Option<u64> {
-        let entry = Version::V3.ecc_stripe_bytes(parity);
-        let bytes = len.checked_sub(2 * LOCATOR_BYTES as u64)?;
-        // With n stripes, removing both locators leaves at most n full
+        Self::protected_offset(Version::V3, len, parity)
+    }
+
+    fn protected_offset(version: Version, len: u64, parity: u32) -> Option<u64> {
+        let entry = version.ecc_stripe_bytes(parity);
+        let copies = 1 + u64::from(version.redundant_ecc());
+        let bytes = len.checked_sub(copies * LOCATOR_BYTES as u64)?;
+        // With n stripes, removing the locators leaves at most n full
         // stripes and entries, and more than n-1 of each.
         let stripes = bytes.div_ceil(STRIPE_BYTES as u64 + entry);
         let protected = bytes.checked_sub(stripes * entry)?;

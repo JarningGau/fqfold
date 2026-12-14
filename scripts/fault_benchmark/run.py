@@ -21,7 +21,16 @@ from importlib.metadata import version
 from pathlib import Path
 
 from experiments import MODELS, scenarios
-from faults import INDEPENDENT, METADATA, Inapplicable, Layout, affected, mutate, plan
+from faults import (
+    INDEPENDENT,
+    METADATA,
+    Inapplicable,
+    Layout,
+    affected,
+    mutate,
+    plan,
+    recoverable_fraction,
+)
 from records import compare, counts, silent, verify_source
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -41,6 +50,23 @@ METRICS = dict(
     incorrect_read_rate="incorrect_read_rate",
     silent_corruption="silent_corruption_rate",
     runtime_seconds="runtime_seconds",
+    peak_rss_kib="peak_rss_kib",
+    recoverable_fraction="recoverable_fraction",
+    recovery_gap="recovery_gap",
+    **{
+        k: k
+        for k in (
+            "original_reads",
+            "recovered_reads",
+            "correct_reads",
+            "incorrect_reads",
+            "missing_reads",
+            "duplicate_reads",
+            "reordered_reads",
+            "malformed_records",
+            "unexpected_reads",
+        )
+    },
 )
 
 
@@ -104,6 +130,10 @@ def arguments():
         for val in levels.split(","):
             if model == "metadata":
                 valid = val in METADATA
+            elif model == "mixed":
+                valid = val.isdigit() and int(val) >= 2
+            elif model == "false-header":
+                valid = val == "1"
             elif model == "distributed":
                 valid = (
                     re.fullmatch(r"[1-9]\d*x[1-9]\d*", val)
@@ -154,12 +184,30 @@ def synthetic(path, seed):
 
 
 def invoke(args, *cmd, output=None, required=False):
-    start = time.perf_counter()
-    result = subprocess.run(
-        [args.binary, *cmd], stdout=output or subprocess.PIPE, stderr=subprocess.PIPE
-    )
-    elapsed = time.perf_counter() - start
+    # GNU time reports each child independently (RUSAGE_CHILDREN would
+    # carry a high water mark across all earlier trials).
+    with tempfile.NamedTemporaryFile() as usage:
+        start = time.perf_counter()
+        result = subprocess.run(
+            ["/usr/bin/time", "-q", "-f", "%M", "-o", usage.name, args.binary, *cmd],
+            stdout=output or subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        elapsed = time.perf_counter() - start
+        peak = int(usage.read())
     error = result.stderr.decode(errors="replace").strip()
+    if (
+        cmd[0] == "salvage"
+        and result.returncode in (0, 1, 3)
+        and "salvage " in error
+        and "total_blocks=" in error
+    ):
+        return (
+            {0: "ok", 1: "failed", 3: "partial"}[result.returncode],
+            elapsed,
+            error[:2000],
+            peak,
+        )
     # Audit must explicitly diagnose damage. Unpack may expose arbitrary
     # zstd decoder diagnostics through Rust's I/O error wrapper.
     decoder_error = (
@@ -181,14 +229,23 @@ def invoke(args, *cmd, output=None, required=False):
     message = (result.stdout or b"").decode(errors="replace").strip()
     if result.returncode:
         message += " " + error.replace(os.environ.get("TMPDIR", "/tmp"), "<tmp>")
-    return ("failed" if result.returncode else "ok"), elapsed, message.strip()[:2000]
+    return (
+        ("failed" if result.returncode else "ok"),
+        elapsed,
+        message.strip()[:2000],
+        peak,
+    )
 
 
-def unpack(args, archive, output, canonical, total, canonical_sha):
+def recover(args, archive, output, canonical, total, canonical_sha, *, salvage=False):
+    report = output.with_suffix(".json")
+    cmd = (
+        ("salvage", archive, "-o", "-", "--report", report)
+        if salvage
+        else ("unpack", "--threads", str(args.threads), archive, "-")
+    )
     with output.open("wb") as f:
-        status, duration, note = invoke(
-            args, "unpack", "--threads", str(args.threads), archive, "-", output=f
-        )
+        status, duration, note, peak = invoke(args, *cmd, output=f)
     if (
         output.stat().st_size == canonical.stat().st_size
         and sha(output) == canonical_sha
@@ -197,10 +254,25 @@ def unpack(args, archive, output, canonical, total, canonical_sha):
     else:
         stats = compare(canonical, output, total)
     output.unlink()
+    if salvage and report.exists():
+        summary = json.loads(report.read_text())["summary"]
+        report.unlink()
+        if (
+            summary["recovered_records"] != stats["recovered_reads"]
+            or summary["original_records"] not in (None, total)
+            or summary["status"] != ("complete" if status == "ok" else status)
+        ):
+            raise ValueError(f"inconsistent recovery report: {summary}")
+        note = json.dumps(summary, separators=(",", ":"))
+    elif salvage and status != "failed":
+        raise ValueError("missing salvage report")
     return dict(
         stats,
-        unpack_status=status,
-        unpack_report=note or None,
+        peak_rss_kib=peak,
+        unpack_status=None if salvage else status,
+        unpack_report=None if salvage else note or None,
+        salvage_status=status if salvage else None,
+        salvage_report=note if salvage else None,
         full_fastq_recovery=int(status == "ok" and stats["records_match"]),
         runtime_seconds=duration,
     )
@@ -208,13 +280,14 @@ def unpack(args, archive, output, canonical, total, canonical_sha):
 
 def evaluate(args, src, base, canonical, canonical_sha, total):
     tmp = src.parent
-    audit, t_audit, report = invoke(args, "audit", src)
+    audit, t_audit, report, audit_rss = invoke(args, "audit", src)
     base.update(
         audit_status=audit,
         audit_report=report,
         audit_seconds=t_audit,
         damage_detected=int(audit == "failed") if base["corrupted_bytes"] else None,
-        salvage_status="unavailable",
+        salvage_status=None,
+        salvage_report=None,
         repair_status=None,
         repair_report=None,
         archive_digest_match=None,
@@ -222,11 +295,11 @@ def evaluate(args, src, base, canonical, canonical_sha, total):
         full_archive_recovery=None,
     )
     output = tmp / "output.fq"
-    direct = unpack(args, src, output, canonical, total, canonical_sha)
+    direct = recover(args, src, output, canonical, total, canonical_sha)
     rows = [dict(base, **direct, recovery_method="direct")]
     if base["ecc_parity"]:
         repaired = tmp / "repaired.ff"
-        status, t_repair, note = invoke(args, "repair", src, "-o", repaired)
+        status, t_repair, note, repair_rss = invoke(args, "repair", src, "-o", repaired)
         fixed = dict(
             base,
             recovery_method="audit_repair",
@@ -239,7 +312,7 @@ def evaluate(args, src, base, canonical, canonical_sha, total):
             match = int(fixed["repaired_sha256"] == base["archive_sha256"])
             fixed.update(archive_digest_match=match, full_archive_recovery=match)
             fixed.update(
-                unpack(args, repaired, output, canonical, total, canonical_sha)
+                recover(args, repaired, output, canonical, total, canonical_sha)
             )
             repaired.unlink()
         else:
@@ -249,12 +322,22 @@ def evaluate(args, src, base, canonical, canonical_sha, total):
                 unpack_report=None,
                 full_fastq_recovery=0,
                 runtime_seconds=0,
+                peak_rss_kib=0,
             )
         fixed["runtime_seconds"] += t_audit + t_repair
+        fixed["peak_rss_kib"] = max(audit_rss, repair_rss, fixed["peak_rss_kib"])
         rows.append(fixed)
+    salvaged = recover(args, src, output, canonical, total, canonical_sha, salvage=True)
+    rows.append(dict(base, **salvaged, recovery_method="salvage"))
     for row in rows:
+        bound = row["recoverable_fraction"]
+        row["recovery_gap"] = (
+            bound - row["read_recovery_rate"] if bound is not None else None
+        )
         row["silent_corruption"] = silent(
-            row["unpack_status"], row["records_match"], row["archive_digest_match"]
+            row["unpack_status"] or row["salvage_status"],
+            row["records_match"],
+            row["archive_digest_match"],
         )
     return rows
 
@@ -275,6 +358,7 @@ def trial(layout, model, level, seed, trial_id):
         scope=kind,
         corrupted_bytes=sum(e.end - e.start for e in edits),
         affected_blocks=len(blocks),
+        recoverable_fraction=recoverable_fraction(layout, model, level, edits),
         affected_stripes=len(stripes) if stripes is not None else None,
         random_seed=seed,
         trial_id=trial_id,
@@ -295,7 +379,7 @@ def summarize(rows):
             zip(GROUP, group), trials=len(items), ecc_overhead=items[0]["ecc_overhead"]
         )
         for field, label in METRICS.items():
-            vals = [r[field] for r in items if r[field] is not None]
+            vals = [r[field] for r in items if r.get(field) is not None]
             stats[label] = statistics.mean(vals) if vals else None
             stats[label + "_se"] = (
                 statistics.stdev(vals) / math.sqrt(len(vals)) if len(vals) > 1 else None
@@ -425,6 +509,26 @@ def failures(rows):
         parity = row["ecc_parity"]
         ok = row["full_fastq_recovery"]
         repaired = row["full_archive_recovery"]
+        if any(
+            row[k]
+            for k in (
+                "incorrect_reads",
+                "duplicate_reads",
+                "reordered_reads",
+                "malformed_records",
+            )
+        ):
+            yield "incorrect, duplicate, reordered or malformed output", row
+        if row["recovery_method"] == "salvage":
+            if (row["recovery_gap"] or 0) > 1e-12:
+                yield "missed recoverable records", row
+            if (
+                model in ("stripe", "metadata")
+                and parity
+                and row["recoverable_fraction"] == 1
+                and not ok
+            ):
+                yield "incomplete controlled recovery", row
         if row["silent_corruption"]:
             yield "CRITICAL silent corruption", row
         if model == "healthy" or not row["corrupted_bytes"]:
@@ -498,13 +602,8 @@ def main():
             args.input = [tmp / "synthetic.fq"]
             synthetic(args.input[0], args.seed)
         help_text = subprocess.check_output([args.binary, "--help"], text=True)
-        if re.search(r"^\s+salvage\s", help_text, re.M):
-            raise ValueError(
-                "unexpected salvage capability, review benchmark compatibility"
-            )
-        print(
-            "Missing dependency: fqfold salvage. Direct and ECC-assisted salvage unavailable."
-        )
+        if not re.search(r"^\s+salvage\s", help_text, re.M):
+            raise ValueError("benchmark requires a binary with fqfold salvage")
         sources = {p: sha(p) for p in args.input}
         config = dict(
             mode=args.mode,
@@ -521,7 +620,7 @@ def main():
             seed=args.seed,
             trials=args.trials,
             threads=args.threads,
-            salvage="unavailable",
+            salvage="local_ecc_and_scan",
             inputs={
                 str(p) if args.mode == "full" else p.name: s for p, s in sources.items()
             },

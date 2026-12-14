@@ -293,6 +293,9 @@ fn audits_unpacks_and_repairs_a_published_ff_v2_archive() {
     let mut damaged = original.clone();
     damaged[0] ^= 1;
     fs::write(path.join("legacy-damaged.ff"), &damaged).unwrap();
+    let output = invoke(path, &["salvage", "legacy-damaged.ff", "-o", "-"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"@legacy\r\nACGT\r\n+\nIIII\r\n");
     run(path, &["repair", "legacy-damaged.ff", "-o", "fixed.ff"]);
     assert_eq!(fs::read(path.join("fixed.ff")).unwrap(), original);
 }
@@ -368,4 +371,146 @@ fn rejects_force_option() {
         let output = invoke(path, &[command, "--force", input]);
         assert_eq!(output.status.code(), Some(2), "{command}");
     }
+}
+
+#[test]
+fn salvage_skips_damage_and_resumes_with_repeated_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let records = [
+        "@x\nA\n+\n!\n",
+        "@x\nC\n+\n#\n",
+        "@x\nA\n+\n!\n",
+        "@x\nG\n+\n$\n",
+    ];
+    fs::write(path.join("reads.fq"), records.concat()).unwrap();
+    run(
+        path,
+        &["pack", "--block-records", "1", "reads.fq", "plain.ff"],
+    );
+    let bytes = fs::read(path.join("plain.ff")).unwrap();
+    let mut offsets = vec![24usize];
+    for _ in 0..4 {
+        let i = *offsets.last().unwrap();
+        offsets
+            .push(i + 24 + u64::from_le_bytes(bytes[i + 4..i + 12].try_into().unwrap()) as usize);
+    }
+    for (index, offset) in [offsets[1], offsets[2] - 1].into_iter().enumerate() {
+        let mut bad = bytes.clone();
+        bad[offset] ^= 1; // zero record sentinel, then a broken content checksum
+        fs::write(path.join("bad.ff"), &bad).unwrap();
+        let name = format!("recovered{index}.fq");
+        let report = format!("report{index}.json");
+        let output = invoke(
+            path,
+            &["salvage", "bad.ff", "-o", &name, "--report", &report],
+        );
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        assert_eq!(
+            fs::read_to_string(path.join(name)).unwrap(),
+            [records[0], records[2], records[3]].concat()
+        );
+        assert_eq!(fs::read(path.join("bad.ff")).unwrap(), bad);
+        let json = fs::read_to_string(path.join(report)).unwrap();
+        assert!(json.contains("\"recovered_records\":3"), "{json}");
+        assert!(
+            json.contains(if index == 0 {
+                "\"lost_records\":null"
+            } else {
+                "\"lost_records\":1"
+            }),
+            "{json}"
+        );
+    }
+    fs::write(path.join("cut.ff"), &bytes[..offsets[3] + 28]).unwrap();
+    let output = invoke(path, &["salvage", "cut.ff", "-o", "-"]);
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(output.stdout, records[..3].concat().as_bytes());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("lost_records=unknown"));
+    run(path, &["salvage", "plain.ff", "-o", "new.fq"]);
+    for args in [
+        vec!["salvage", "plain.ff", "-o", "plain.ff"],
+        vec!["salvage", "plain.ff", "-o", "new.fq"],
+        vec!["salvage", "plain.ff", "-o", "-", "--report", "plain.ff"],
+    ] {
+        assert_eq!(invoke(path, &args).status.code(), Some(1));
+    }
+    assert_eq!(fs::read(path.join("plain.ff")).unwrap(), bytes);
+}
+
+#[test]
+fn salvage_uses_local_ecc_and_independent_frame_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    fs::write(path.join("reads.fq"), FASTQ).unwrap();
+    run(path, &["pack", "--ecc", "reads.fq", "good.ff"]);
+    let archive = fs::read(path.join("good.ff")).unwrap();
+    let end = protected_len(&archive);
+    let last = archive.len() - 28;
+    let table = end + 28;
+    for (changes, cut, recovered) in [
+        (vec![60], 0, 1),
+        (vec![60], 1, 1),
+        (vec![end, last, 60], 0, 1),
+        (vec![table, last - 1], 0, 0),
+        (vec![end, last], 0, 0),
+        (vec![end - 20], 0, 0),
+        (vec![], 0, 0),
+    ] {
+        let mut bad = archive[..archive.len() - cut].to_vec();
+        for pos in changes {
+            bad[pos] ^= 1;
+        }
+        fs::write(path.join("bad.ff"), &bad).unwrap();
+        let output = invoke(path, &["salvage", "bad.ff", "-o", "-"]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, FASTQ);
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains(&format!("ecc_recovered_blocks={recovered}")),
+            "{output:?}"
+        );
+    }
+    let mut bad = archive.clone();
+    for pos in [table, last - 1, end - 21] {
+        bad[pos] ^= 1;
+    }
+    fs::write(path.join("bad.ff"), bad).unwrap();
+    let output = invoke(path, &["salvage", "bad.ff", "-o", "failed.fq"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!path.join("failed.fq").exists());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("irrecoverable_blocks=1"));
+}
+
+#[test]
+fn salvage_reports_unrecognized_input_and_incomplete_footer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    fs::write(path.join("empty.ff"), []).unwrap();
+    let failure = invoke(
+        path,
+        &["salvage", "empty.ff", "-o", "-", "--report", "failed.json"],
+    );
+    assert_eq!(failure.status.code(), Some(1));
+    let failed: serde_json::Value =
+        serde_json::from_slice(&fs::read(path.join("failed.json")).unwrap()).unwrap();
+    assert_eq!(failed["summary"]["status"], "failed");
+    assert!(failed["summary"]["original_records"].is_null());
+    fs::write(path.join("reads.fq"), FASTQ).unwrap();
+    run(path, &["pack", "reads.fq", "good.ff"]);
+    let mut archive = fs::read(path.join("good.ff")).unwrap();
+    archive.pop();
+    fs::write(path.join("cut.ff"), archive).unwrap();
+    let output = invoke(
+        path,
+        &["salvage", "cut.ff", "-o", "-", "--report", "partial.json"],
+    );
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(output.stdout, FASTQ);
+    let partial: serde_json::Value =
+        serde_json::from_slice(&fs::read(path.join("partial.json")).unwrap()).unwrap();
+    assert_eq!(partial["summary"]["status"], "partial");
+    assert_eq!(partial["summary"]["gaps"], 0);
+    assert_eq!(partial["summary"]["footer"], "missing_or_invalid");
+    assert!(partial["summary"]["lost_records"].is_null());
 }

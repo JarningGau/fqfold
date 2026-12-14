@@ -245,3 +245,125 @@ impl Read for SingleByte<'_> {
         self.0.read(&mut buf[..len])
     }
 }
+
+#[test]
+fn salvage_rejects_checksumless_and_multi_frame_blocks() {
+    let mut archive = Vec::new();
+    compress_fastq_reader_to_writer(&b"@x\nA\n+\n!\n"[..], &mut archive, &options()).unwrap();
+    let footer = archive.len() - 20;
+    let frame = &archive[48..footer];
+    let raw = zstd::bulk::decompress(frame, 1024).unwrap();
+    let unchecked = zstd::bulk::compress(&raw, 1).unwrap();
+    let extra = [frame, &zstd::bulk::compress(b"", 1).unwrap()].concat();
+    for replacement in [unchecked, extra] {
+        let mut bad = archive[..48].to_vec();
+        bad[28..36].copy_from_slice(&(replacement.len() as u64).to_le_bytes());
+        let crc = crc32fast::hash(&bad[24..44]);
+        bad[44..].copy_from_slice(&crc.to_le_bytes());
+        bad.extend_from_slice(&replacement);
+        bad.extend_from_slice(&archive[footer..]);
+        let mut output = Vec::new();
+        let report = salvage_archive(io::Cursor::new(bad), &mut output, |_| Ok(())).unwrap();
+        assert!(output.is_empty());
+        assert_eq!(report.unverifiable_blocks + report.irrecoverable_blocks, 1);
+    }
+}
+
+#[test]
+fn salvage_rejects_incomplete_record_structure_and_accepts_empty_archives() {
+    for fastq in [&b""[..], &b"@x\nAC\n+\n!\n"[..]] {
+        let mut archive = Vec::new();
+        compress_fastq_reader_to_writer(fastq, &mut archive, &options()).unwrap();
+        let mut output = Vec::new();
+        let report = salvage_archive(io::Cursor::new(archive), &mut output, |_| Ok(())).unwrap();
+        assert!(output.is_empty());
+        assert_eq!(report.complete(), fastq.is_empty());
+    }
+}
+
+#[test]
+fn salvage_never_reads_parity_as_records_when_all_metadata_copies_fail() {
+    let opts = CompressOptions {
+        ecc_parity: 1,
+        ..options()
+    };
+    let fastq = b"@x\nA\n+\n!";
+    let mut archive = Vec::new();
+    compress_fastq_reader_to_writer(&fastq[..], &mut archive, &opts).unwrap();
+    let eof = archive.len();
+    let end = u64::from_le_bytes(archive[eof - 20..eof - 12].try_into().unwrap()) as usize;
+    let frame = archive[36..end - 20].to_vec();
+    for i in [end, end + 28, eof - 29, eof - 1] {
+        archive[i] ^= 1;
+    }
+    archive[end + 512..end + 512 + frame.len()].copy_from_slice(&frame);
+    let mut output = Vec::new();
+    let report = salvage_archive(io::Cursor::new(archive), &mut output, |_| Ok(())).unwrap();
+    assert_eq!(output, fastq);
+    assert_eq!(report.recovered_records, 1);
+    assert!(report.complete());
+}
+
+#[test]
+fn salvage_resynchronizes_across_a_stripe_boundary_and_bounds_false_candidates() {
+    let fastq = b"@real\nA\n+\n!";
+    let mut archive = Vec::new();
+    compress_fastq_reader_to_writer(&fastq[..], &mut archive, &options()).unwrap();
+    let mut false_header = archive[..48].to_vec();
+    false_header[28..36].copy_from_slice(&1000_u64.to_le_bytes());
+    false_header[36..44].copy_from_slice(&1000_u64.to_le_bytes());
+    let crc = crc32fast::hash(&false_header[24..44]);
+    false_header[44..48].copy_from_slice(&crc.to_le_bytes());
+    false_header.extend_from_slice(&archive[48..52]);
+    false_header.resize(4 * MIB - 26, 0);
+    false_header.extend_from_slice(&archive[24..]);
+    let mut output = Vec::new();
+    let report = salvage_archive(io::Cursor::new(false_header), &mut output, |_| Ok(())).unwrap();
+    assert_eq!(output, fastq);
+    assert_eq!(report.original_records, None);
+}
+
+#[test]
+fn salvage_stops_at_matching_totals_with_a_truncated_unlocated_ecc_tail() {
+    let opts = CompressOptions {
+        ecc_parity: 1,
+        ..options()
+    };
+    let fastq = b"@x\nA\n+\n!\n";
+    let mut archive = Vec::new();
+    compress_fastq_reader_to_writer(&fastq[..], &mut archive, &opts).unwrap();
+    let eof = archive.len();
+    let end = u64::from_le_bytes(archive[eof - 20..eof - 12].try_into().unwrap()) as usize;
+    let frame = archive[36..end - 20].to_vec();
+    archive[end] ^= 1;
+    archive.truncate(end + 1024);
+    archive[end + 512..end + 512 + frame.len()].copy_from_slice(&frame);
+    let mut output = Vec::new();
+    let report = salvage_archive(io::Cursor::new(archive), &mut output, |_| Ok(())).unwrap();
+    assert_eq!(output, fastq);
+    assert!(report.complete());
+}
+
+#[test]
+fn salvage_does_not_resync_to_unlocated_parity_after_a_missing_block() {
+    // With a single physical data slice, parity itself can contain the
+    // original FF blocks, including ones already emitted by the scanner.
+    let opts = CompressOptions {
+        ecc_parity: 1,
+        block_records: 1,
+        ..options()
+    };
+    let fastq = b"@x\nA\n+\n!\n@y\nC\n+\n$\n";
+    let mut archive = Vec::new();
+    compress_fastq_reader_to_writer(&fastq[..], &mut archive, &opts).unwrap();
+    let eof = archive.len();
+    let end = u64::from_le_bytes(archive[eof - 20..eof - 12].try_into().unwrap()) as usize;
+    let second = 60 + u64::from_le_bytes(archive[40..48].try_into().unwrap()) as usize;
+    archive[second] ^= 1;
+    archive[end] ^= 1;
+    archive.truncate(end + 1024);
+    let mut output = Vec::new();
+    let report = salvage_archive(io::Cursor::new(archive), &mut output, |_| Ok(())).unwrap();
+    assert_eq!(output, b"@x\nA\n+\n!\n");
+    assert!(!report.complete());
+}

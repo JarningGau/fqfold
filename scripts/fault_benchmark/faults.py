@@ -5,7 +5,7 @@ import random
 import struct
 import zlib
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import NamedTuple
 
@@ -27,6 +27,7 @@ class Layout:
     protected: int
     parity: int
     blocks: list
+    block_records: list = field(default_factory=list)
 
     @property
     def stripes(self):
@@ -49,7 +50,7 @@ class Layout:
 
     @classmethod
     def read(cls, path, parity):
-        blocks = []
+        blocks, counts = [], []
         with path.open("rb") as f:
             magic, version, _, _, flags = struct.unpack("<8sIIII", f.read(24))
             if (magic, version, flags) != (b"FQFOLD\0\0", 3, int(parity > 0)):
@@ -69,7 +70,8 @@ class Layout:
                     raise ValueError("invalid healthy block header")
                 f.seek(length, 1)
                 blocks.append((start, f.tell()))
-            layout = cls(start + 20, parity, blocks)
+                counts.append(records)
+            layout = cls(start + 20, parity, blocks, counts)
             if layout.size != path.stat().st_size:
                 raise ValueError("unexpected FF length")
             if parity:
@@ -88,7 +90,7 @@ class Layout:
 class Edit(NamedTuple):
     start: int
     end: int
-    mask: int = 255  # XOR; zero means delete the tail
+    mask: int | str = 255  # XOR, zero deletes tail, hex string replaces bytes
 
 
 def plan(layout, model, level, seed):
@@ -133,6 +135,36 @@ def plan(layout, model, level, seed):
             raise Inapplicable("truncation exceeds length")
         return [Edit(size - n, size, 0)]
     n = int(level)
+    if model == "mixed":
+        # Overload one stripe, leave one correctable data error in each
+        # additional stripe. Keep edits inside data blocks, away from totals.
+        if n < 2 or (n - 1) * STRIPE + 128 >= layout.protected - 20:
+            raise Inapplicable("too few data stripes")
+        positions = [j * SLICE + 128 for j in range(layout.parity + 1)]
+        last = (layout.protected - 21 - 128) // STRIPE
+        positions += [(i * last // (n - 1)) * STRIPE + 128 for i in range(1, n)]
+        return [Edit(x, x + 1) for x in positions]
+    if model == "false-header":
+        # Plant a CRC-valid FF header, zstd magic and invalid frame inside
+        # an erased block. Exhaust parity so scanning actually sees the decoy.
+        candidates = [(a, b) for a, b in layout.blocks[:-1] if b - a >= 80]
+        if not candidates or n != 1:
+            raise Inapplicable("need a non-final block large enough for a decoy")
+        a, b = rng.choice(candidates)
+        fake = struct.pack("<IQQ", 1, 48, 100)
+        fake += (
+            struct.pack("<I", zlib.crc32(fake))
+            + bytes.fromhex("28b52ffd")
+            + bytes([255]) * 44
+        )
+        edits = [Edit(a, a + 1), Edit(a + 8, a + 8 + len(fake), fake.hex())]
+        if layout.parity:
+            start = layout.entry_start(a // STRIPE) + layout.table
+            edits.extend(
+                Edit(x, x + 1)
+                for x in range(start, start + layout.parity * SLICE, SLICE)
+            )
+        return edits
     if model == "bit":
         if n > size:
             raise Inapplicable("more flips than bytes")
@@ -214,6 +246,9 @@ def mutate(original, scratch, edits):
                     continue
                 src.seek(start)
                 dst.seek(start)
+                if isinstance(mask, str) and not restore:
+                    dst.write(bytes.fromhex(mask))
+                    continue
                 table = bytes(x ^ mask for x in range(256)) if not restore else None
                 for pos in range(start, end, 1 << 20):
                     chunk = src.read(min(end - pos, 1 << 20))
@@ -227,3 +262,41 @@ def mutate(original, scratch, edits):
             yield
         finally:
             apply(True)
+
+
+def recoverable_fraction(layout, model, level, edits):
+    """Independent block bound for controlled faults, weighted by actual counts."""
+    if model in ("stripe", "mixed"):
+        # All stripe edits lie in one stripe. In mixed trials only stripe 0
+        # exceeds capacity. Other damaged slices can be restored locally.
+        if model == "stripe" and int(level) <= layout.parity:
+            return 1.0
+        if model == "mixed":
+            edits = [e for e in edits if e.start < STRIPE]
+    elif model == "metadata":
+        if not layout.parity and level == "header":
+            return None  # no trusted FF identity
+        if layout.parity:
+            return 1.0
+    elif model in ("bit", "burst", "distributed", "block"):
+        # For data-only edits, split at physical stripe boundaries. Count
+        # distinct touched slices and discard only the correctable edits.
+        if any(e.end > layout.protected for e in edits):
+            return None
+        if not layout.parity and any(e.start < 24 for e in edits):
+            return None
+        slices = {}
+        parts = []
+        for e in edits:
+            for i in range(e.start // STRIPE, (e.end - 1) // STRIPE + 1):
+                a, b = max(e.start, i * STRIPE), min(e.end, (i + 1) * STRIPE)
+                slices.setdefault(i, set()).update(
+                    range(a // SLICE, (b - 1) // SLICE + 1)
+                )
+                parts.append((i, Edit(a, b)))
+        edits = [e for i, e in parts if len(slices[i]) > layout.parity]
+    lost, _ = affected(layout, edits)
+    total = sum(layout.block_records)
+    return (
+        (total - sum(layout.block_records[i] for i in lost)) / total if total else None
+    )

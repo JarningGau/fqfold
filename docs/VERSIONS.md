@@ -33,3 +33,11 @@ Initial release.
   format. FF v3 archives require a version 3 reader.
 - Preserves full read names, sequences, quality scores, and read order.
   Unpack reconstructs each plus line as `+\n`.
+
+## 2.1.0 — 2026-12-14
+
+- Added `fqfold salvage INPUT -o OUTPUT [--report FILE]` for FF v2 and v3.
+  It recovers independently verified FASTQ blocks in order and uses local
+  ECC where possible. Partial output is retained with exit status 3.
+- Added salvage to fault injection, with record-level correctness, peak RSS
+  and comparisons against the healthy block layout. The FF format is unchanged.

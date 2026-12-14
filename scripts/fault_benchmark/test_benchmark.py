@@ -3,7 +3,16 @@ import unittest
 from pathlib import Path
 
 from experiments import grid, scenarios
-from faults import SLICE, STRIPE, Layout, affected, mutate, plan
+from faults import (
+    SLICE,
+    STRIPE,
+    Edit,
+    Layout,
+    affected,
+    mutate,
+    plan,
+    recoverable_fraction,
+)
 from records import compare, silent
 from run import summarize
 
@@ -43,7 +52,7 @@ class Comparison(unittest.TestCase):
             a + b + c,
             a + a + fq("x 1", "T") + fq("x 3"),
             correct_reads=1,
-            incorrect_reads=1,
+            incorrect_reads=2,
             duplicate_reads=1,
             missing_reads=1,
             unexpected_reads=1,
@@ -55,6 +64,11 @@ class Comparison(unittest.TestCase):
         self.check(a, fq("x", plus="+anything"), records_match=1)
         self.check(a, a + b"@truncated\nA\n", records_match=0, malformed_records=1)
         self.check(a, b"", missing_reads=1, correct_reads=0, records_match=0)
+
+    def test_incorrect_rate_uses_output_denominator(self):
+        self.check(fq("x") * 3, fq("x") + fq("x", "G"), incorrect_read_rate=0.5)
+        self.check(fq("x"), b"", incorrect_read_rate=None)
+        self.check(b"", b"", read_recovery_rate=None)
 
     def test_silent(self):
         self.assertTrue(silent("ok", 0, None))
@@ -82,6 +96,27 @@ class Damage(unittest.TestCase):
                 ),
                 n,
             )
+
+    def test_mixed_stripes_and_false_header(self):
+        layout = Layout(2 * STRIPE + 20, 2, [(36, STRIPE), (STRIPE, 2 * STRIPE)])
+        edits = plan(layout, "mixed", "2", 42)
+        self.assertEqual(affected(layout, edits), ([0, 1], [0, 1]))
+        self.assertEqual(len(edits), 4)
+        fake = plan(layout, "false-header", "1", 42)
+        self.assertEqual(len(affected(layout, fake)[0]), 1)
+
+    def test_weighted_bound_uses_physical_slices(self):
+        layout = Layout(
+            2 * STRIPE + 20, 2, [(36, STRIPE), (STRIPE, 2 * STRIPE)], [5, 2]
+        )
+        edits = plan(layout, "mixed", "2", 42)
+        self.assertEqual(recoverable_fraction(layout, "mixed", "2", edits), 2 / 7)
+        self.assertEqual(recoverable_fraction(layout, "bit", "4", edits), 2 / 7)
+        # Two nearby edits consume only one parity slot.
+        edits[2] = Edit(SLICE + 200, SLICE + 201)
+        self.assertEqual(recoverable_fraction(layout, "bit", "4", edits), 1.0)
+        cut = [Edit(STRIPE, layout.size, 0)]
+        self.assertEqual(recoverable_fraction(layout, "truncate", "0.5", cut), 5 / 7)
 
     def test_metadata(self):
         for kind in ("table", "locator"):
@@ -215,6 +250,10 @@ class Integration(unittest.TestCase):
             self.assertTrue((out / "skipped.tsv").exists())
             with (out / "trials.tsv").open() as f:
                 rows = list(csv.DictReader(f, delimiter="\t"))
+            salvage = [r for r in rows if r["recovery_method"] == "salvage"]
+            self.assertEqual(len(salvage), 6)
+            self.assertTrue(all(int(r["peak_rss_kib"]) > 0 for r in rows))
+            self.assertTrue(all(r["incorrect_reads"] == "0" for r in salvage))
             boundaries = {
                 r["corruption_severity"]: r["full_archive_recovery"]
                 for r in rows
@@ -224,6 +263,7 @@ class Integration(unittest.TestCase):
             self.assertEqual(boundaries, {"1": "1", "2": "1", "3": "0"})
             first = (out / "trials.tsv").read_bytes()
             report = (out / "index.html").read_text()
+            self.assertIn("salvage 完整恢复", report)
             self.assertIn("检出 5/5", report)
             self.assertIn("上限内修复 2/2，超限修复 0/1", report)
             self.assertNotIn("元数据冗余", report)

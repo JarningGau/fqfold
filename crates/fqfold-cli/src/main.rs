@@ -13,7 +13,11 @@ use fqfold::{
 };
 
 #[derive(Parser, Debug)]
-#[command(name = "fqfold", version, about = "Portable lossless FASTQ compressor")]
+#[command(
+    name = "fqfold",
+    version,
+    about = "Portable FASTQ compressor preserving read names, bases, and qualities"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -29,7 +33,7 @@ struct Paths {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Pack plain, gzip, or BGZF FASTQ into an .ff archive
+    /// Pack plain, gzip, or BGZF FASTQ into an .ff archive, omitting the plus lines
     #[command(
         after_help = "If OUTPUT is omitted, append .ff to INPUT after removing a .gz or .bgz suffix.\nWhen INPUT is '-', OUTPUT defaults to stdout."
     )]
@@ -42,10 +46,10 @@ enum Command {
         /// Zstd level (1–22, 0 for level 3, -131072 to -1 for fast mode, e.g. --level=-1)
         #[arg(long, next_line_help = true, default_value_t = CompressOptions::default().zstd_level)]
         level: i32,
-        /// Maximum FASTQ records per block (0 uses 1)
+        /// Target maximum records per block (clamped to 1–256,000)
         #[arg(long, default_value_t = CompressOptions::default().block_records)]
         block_records: u32,
-        /// Approximate memory budget in MiB
+        /// Approximate memory budget in MiB (up to 6,144)
         #[arg(long, default_value_t = CompressOptions::default().max_mem_mb)]
         max_mem_mb: u64,
         /// Add Reed–Solomon redundancy with 2 parity slices per stripe
@@ -66,7 +70,7 @@ enum Command {
         output: PathBuf,
     },
 
-    /// Unpack an .ff archive to plain or gzipped FASTQ
+    /// Unpack an .ff archive and restore each separator as a bare plus line
     #[command(
         after_help = "If OUTPUT is omitted, remove the .ff suffix from INPUT or append .out.fq if\nthere is no .ff suffix. Append .gz if --gzip or --gzip-level is set.\nWhen INPUT is '-', OUTPUT defaults to stdout."
     )]
@@ -82,7 +86,7 @@ enum Command {
         /// Requested worker threads (at least 1, up to 64 as memory allows)
         #[arg(long, default_value_t = 1)]
         threads: usize,
-        /// Approximate memory budget in MiB
+        /// Approximate memory budget in MiB (up to 6,144)
         #[arg(long, default_value_t = DecompressOptions::default().max_mem_mb)]
         max_mem_mb: u64,
     },

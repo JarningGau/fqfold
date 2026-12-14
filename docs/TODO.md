@@ -12,14 +12,14 @@
   - 外置硬盘冷备份普遍缺乏单文件级的抗坏道与恢复机制。
 - [ ] 在引言/讨论中坦诚说明 FQFold 受 NYX 分流思想启发，并清晰界定差异化贡献：
   - 无需预训练模型，采用自研轻量 Rust + zstd 流水线；
-  - 公开透明的 FF v1 二进制规范（`docs/FORMAT.md`）；
+  - 公开透明的 FF v2 二进制规范（`docs/FORMAT.md`）；
   - 零依赖静态 Linux 二进制与极低有界内存（<0.5 GiB RSS）的流式 `.fq.gz` 替代；
   - 内置 Reed–Solomon 条带 ECC（`audit` / `repair`）抗冷盘坏道能力。
 
 ## 2. Figure 1：FQFold 格式设计原理及内置功能
 
 - [ ] 规划双模块结构图（上下或左右排布）：
-  - **格式与压缩管线**：FASTQ 四流拆分（ID / Sequence / Plus / Quality）→ 按块自适应轻量变换（`PACKED_SEQUENCE` 2-bit + 末端 homopolymer 编码与异常补丁、`PACKED_QUALITY` Markov RLE、`TRANSPOSED_IDS` 列转置）→ 独立 zstd 帧 + CRC32 块头 → 可选 FF v1 条带 ECC（64 × 64 KiB 数据切片 + `p` 个 Leopard-RS 校验切片 + 尾部 28B `FFECC1` Locator）。
+  - **格式与压缩管线**：保留读名、碱基、质量值和记录顺序，解包时统一生成 `+` 行。每块可使用读名数字模板、序列引用和质量上下文编码，外层使用带内容校验和的独立 zstd 帧，可选 Reed–Solomon 条带 ECC。
   - **实验室工作流闭环**：展示 `pack`、`unpack`（支持 `.fq.gz` 读写及 stdin/stdout 管道直连下游生信软件）、`audit`、`repair` 四个命令的端到端流转。
 
 ## 3. Figure S1：主要参数对压缩率与运行时间的影响
@@ -36,7 +36,7 @@
 - [ ] 完善横向对比软件清单，覆盖三类基线：
   - 通用压缩工具：`gzip` / `pigz`、`zstd`；
   - 开源专用无损 FASTQ 工具：`repaq`、`SPRING`（lossless 模式）、`NAF`、`NYX` 或 `zDUR`；
-  - 在图/附表中明确标注各工具是否支持**保序无损（byte-for-byte）**、**流式 I/O**、**直接读写 `.fq.gz`** 与 **内建 ECC**。
+  - 在图/附表中明确标注各工具是否保留**读名、碱基、质量值和顺序**、**流式 I/O**、**直接读写 `.fq.gz`** 与 **内建 ECC**。
 - [ ] 补充公开可复现标准数据集：
   - 在现有实验室多模态数据（空间转录组、scRNA-seq、扩增子、DBiT-TAPS）之外，补充 1–2 个公开 SRA / GIAB 经典短读长数据集；
   - 可选补充 1 个 ONT / PacBio 长读长数据集，验证变长读段兼容性。

@@ -7,8 +7,12 @@ use thiserror::Error;
 use zstd::zstd_safe::CParameter;
 
 mod ecc;
+mod ids;
 mod ordered;
+mod quality;
+mod sequence;
 mod transform;
+mod varint;
 
 pub use ecc::{
     AuditReport, DEFAULT_ECC_PARITY, DamagedStripe, MAX_ECC_PARITY, audit_archive, repair_archive,
@@ -16,17 +20,26 @@ pub use ecc::{
 use ordered::process_ordered;
 
 const MAGIC: &[u8; 8] = b"FQFOLD\0\0";
-const FORMAT_VERSION: u32 = 1;
+const FORMAT_VERSION: u32 = 2;
 const ECC_ENABLED: u32 = 1;
 const HEADER_BYTES: usize = 24;
 const ECC_HEADER_BYTES: usize = HEADER_BYTES + 12;
 const BLOCK_HEADER_BYTES: usize = 20;
 const BUFFER_SIZE: usize = 256 * 1024;
 const MIB: usize = 1024 * 1024;
+const MAX_RECORD_BYTES: usize = 16 * MIB;
+const MAX_BLOCK_BYTES: usize = 40 * MIB;
+const MAX_BLOCK_RECORDS: u32 = 256_000;
+const MAX_RESTORED_BYTES: usize = MAX_BLOCK_BYTES + MAX_RECORD_BYTES;
+const MAX_CONTAINER_BYTES: usize = 28 + 12 * MAX_BLOCK_RECORDS as usize + MAX_RESTORED_BYTES;
+const MAX_MEMORY_MIB: u64 = 6144;
 pub const DEFAULT_GZIP_LEVEL: u32 = 5;
 const PACKED_SEQUENCE: u32 = 1;
 const PACKED_QUALITY: u32 = 2;
 const TRANSPOSED_IDS: u32 = 4;
+const REFERENCED_SEQUENCES: u32 = 8;
+const NUMERIC_IDS: u32 = 16;
+const MODELED_QUALITY: u32 = 32;
 
 #[derive(Debug, Error)]
 pub enum FqFoldError {
@@ -64,9 +77,9 @@ impl Default for CompressOptions {
     fn default() -> Self {
         Self {
             zstd_level: 6,
-            block_records: 50_000,
+            block_records: 150_000,
             threads: default_threads(),
-            max_mem_mb: 1024,
+            max_mem_mb: 2048,
             ecc_parity: 0,
         }
     }
@@ -84,7 +97,7 @@ impl Default for DecompressOptions {
     fn default() -> Self {
         Self {
             threads: default_threads(),
-            max_mem_mb: 1024,
+            max_mem_mb: 2048,
             gzip_level: None,
         }
     }
@@ -193,20 +206,25 @@ fn write_archive(
     }
 
     let budget = memory_bytes(opts.max_mem_mb);
-    // Higher zstd levels allocate more workspace independently of block size.
-    let workspace = if opts.zstd_level >= 15 {
-        128 * MIB
-    } else {
-        24 * MIB
+    // The highest zstd levels allocate hundreds of MiB per compressor.
+    let workspace = match opts.zstd_level {
+        21.. => 768 * MIB,
+        19..=20 => 256 * MIB,
+        15..=18 => 96 * MIB,
+        _ => 64 * MIB,
     };
-    let workers = worker_count(opts.threads, budget / (workspace + 12 * MIB));
-    let block_bytes = (budget / workers / 5).clamp(MIB, 16 * MIB);
+    let workers = worker_count(opts.threads, budget / (workspace + 192 * MIB));
+    let block_bytes = (budget / workers)
+        .saturating_sub(workspace)
+        .div_ceil(4)
+        .clamp(MIB, MAX_BLOCK_BYTES);
+    let block_records = opts.block_records.clamp(1, MAX_BLOCK_RECORDS);
     let mut input = BufReader::with_capacity(BUFFER_SIZE, input);
     let mut records = 0_u64;
     let mut plain_bytes = 0_u64;
     process_ordered(
         workers,
-        || read_fastq_block(&mut input, opts.block_records.max(1), block_bytes),
+        || read_fastq_block(&mut input, block_records, block_bytes),
         |block| encode_block(block, opts.zstd_level),
         |block| {
             let mut header = [0; BLOCK_HEADER_BYTES];
@@ -230,8 +248,8 @@ fn write_archive(
 }
 
 struct FastqBlock {
-    lengths: Vec<[u32; 4]>,
-    fields: [Vec<u8>; 4],
+    lengths: Vec<[u32; 3]>,
+    fields: [Vec<u8>; 3],
     plain_size: usize,
 }
 
@@ -245,25 +263,40 @@ fn read_fastq_block(
         fields: std::array::from_fn(|_| Vec::new()),
         plain_size: 0,
     };
-    'records: while block.lengths.len() < block_records as usize && block.plain_size < block_bytes {
-        let mut lengths = [0; 4];
-        for (index, field) in block.fields.iter_mut().enumerate() {
-            let len = input.read_until(b'\n', field)?;
-            if len == 0 {
-                if index == 0 {
-                    break 'records;
-                }
-                return Err(FqFoldError::InvalidFastq(
-                    "unexpected EOF within a record".into(),
-                ));
-            }
-            lengths[index] = u32::try_from(len)
-                .map_err(|_| FqFoldError::InvalidFastq("a FASTQ line exceeds 4 GiB".into()))?;
-            block.plain_size += len;
+    while block.lengths.len() < block_records as usize && block.plain_size < block_bytes {
+        let [ids, sequences, qualities] = &mut block.fields;
+        let id_len = read_fastq_line(input, ids, MAX_RECORD_BYTES - 2)?;
+        if id_len == 0 {
+            break;
         }
+        let remaining = MAX_RECORD_BYTES - id_len - 2;
+        let seq_len = read_fastq_line(input, sequences, remaining)?;
+        let plus_len = input.skip_until(b'\n')?;
+        let qual_len = read_fastq_line(input, qualities, remaining - seq_len)?;
+        if seq_len == 0 || plus_len == 0 || qual_len == 0 {
+            return Err(FqFoldError::InvalidFastq(
+                "unexpected EOF within a record".into(),
+            ));
+        }
+        let lengths = [id_len as u32, seq_len as u32, qual_len as u32];
+        block.plain_size += id_len + seq_len + 2 + qual_len;
         block.lengths.push(lengths);
     }
     Ok((!block.lengths.is_empty()).then_some(block))
+}
+
+fn read_fastq_line(
+    input: &mut impl BufRead,
+    out: &mut Vec<u8>,
+    remaining: usize,
+) -> Result<usize, FqFoldError> {
+    let len = input.take((remaining + 1) as u64).read_until(b'\n', out)?;
+    if len > remaining {
+        return Err(FqFoldError::InvalidFastq(
+            "a FASTQ record exceeds 16 MiB after normalizing its plus line".into(),
+        ));
+    }
+    Ok(len)
 }
 
 struct EncodedBlock {
@@ -274,20 +307,49 @@ struct EncodedBlock {
 }
 
 fn encode_block(block: FastqBlock, level: i32) -> Result<EncodedBlock, FqFoldError> {
-    let [ids, sequences, plus, qualities] = block.fields;
-    let transposed_ids = transform::transpose_ids(&ids, &block.lengths);
-    let packed_seq = transform::pack_sequences(&sequences, &block.lengths);
-    let packed_qual = transform::pack_qualities(&qualities);
-    let flags = (u32::from(packed_seq.is_some()) * PACKED_SEQUENCE)
-        | (u32::from(packed_qual.is_some()) * PACKED_QUALITY)
-        | (u32::from(transposed_ids.is_some()) * TRANSPOSED_IDS);
-    let ids = transposed_ids.unwrap_or(ids);
-    let sequences = packed_seq.unwrap_or(sequences);
-    let qualities = packed_qual.unwrap_or(qualities);
+    let [ids, sequences, qualities] = block.fields;
+    let mut flags = 0;
+    let ids = if let Some(numeric) = (level >= 4)
+        .then(|| ids::pack(&ids, &block.lengths))
+        .flatten()
+    {
+        flags |= NUMERIC_IDS;
+        numeric
+    } else if let Some(transposed) = transform::transpose_ids(&ids, &block.lengths) {
+        flags |= TRANSPOSED_IDS;
+        transposed
+    } else {
+        ids
+    };
+    let qualities = if let Some(modeled) = (level >= 4)
+        .then(|| quality::pack(&qualities, &sequences, &block.lengths))
+        .flatten()
+    {
+        flags |= MODELED_QUALITY;
+        modeled
+    } else if let Some(packed) = transform::pack_qualities(&qualities) {
+        flags |= PACKED_QUALITY;
+        packed
+    } else {
+        qualities
+    };
+    let sequences = if let Some(referenced) = (level >= 4)
+        .then(|| sequence::pack(&sequences, &block.lengths))
+        .flatten()
+    {
+        flags |= REFERENCED_SEQUENCES;
+        referenced
+    } else if let Some(packed) = transform::pack_sequences(&sequences, &block.lengths) {
+        flags |= PACKED_SEQUENCE;
+        packed
+    } else {
+        sequences
+    };
     let mut container = Vec::with_capacity(
-        20 + block.lengths.len() * 16 + ids.len() + sequences.len() + plus.len() + qualities.len(),
+        28 + block.lengths.len() * 12 + ids.len() + sequences.len() + qualities.len(),
     );
     container.extend_from_slice(&flags.to_le_bytes());
+    container.extend_from_slice(&(ids.len() as u64).to_le_bytes());
     container.extend_from_slice(&(sequences.len() as u64).to_le_bytes());
     container.extend_from_slice(&(qualities.len() as u64).to_le_bytes());
     for lengths in &block.lengths {
@@ -295,11 +357,14 @@ fn encode_block(block: FastqBlock, level: i32) -> Result<EncodedBlock, FqFoldErr
             container.extend_from_slice(&len.to_le_bytes());
         }
     }
-    for field in [&ids, &sequences, &plus, &qualities] {
+    for field in [&ids, &sequences, &qualities] {
         container.extend_from_slice(field);
     }
 
     let mut encoder = zstd::bulk::Compressor::new(level)?;
+    if (4..15).contains(&level) {
+        encoder.set_parameter(CParameter::WindowLog(25))?;
+    }
     encoder.set_parameter(CParameter::ChecksumFlag(true))?;
     Ok(EncodedBlock {
         records: block.lengths.len() as u32,
@@ -333,7 +398,10 @@ pub fn decompress_fastq_reader_to_writer_with_options(
             FqFoldError::EccUnpack(Box::new(error))
         }
     };
-    let workers = worker_count(opts.threads, memory_bytes(opts.max_mem_mb) / (64 * MIB));
+    let workers = worker_count(
+        opts.threads,
+        (memory_bytes(opts.max_mem_mb) / (256 * MIB)).min(16),
+    );
     let mut plain_bytes = 0_u64;
     let mut records = 0_u64;
     process_ordered(
@@ -463,8 +531,12 @@ impl<R: Read> ArchiveReader<R> {
         let mut sizes = &header[4..];
         let compressed_size = read_u64(&mut sizes)?;
         let container_size = read_u64(&mut sizes)?;
-        if compressed_size == 0 {
-            return Err(corrupted("empty compressed block"));
+        if records > MAX_BLOCK_RECORDS
+            || container_size > MAX_CONTAINER_BYTES as u64
+            || compressed_size == 0
+            || compressed_size > zstd::zstd_safe::compress_bound(container_size as usize) as u64
+        {
+            return Err(corrupted("invalid block size"));
         }
         let mut compressed = Vec::new();
         (&mut self.input)
@@ -490,38 +562,46 @@ fn reject_trailing_bytes(input: &mut impl Read) -> Result<(), FqFoldError> {
 
 fn decode_block(block: CompressedBlock) -> Result<Vec<u8>, FqFoldError> {
     let size = block.container_size;
-    let container = if size <= 64 * MIB as u64 {
-        zstd::bulk::decompress(&block.compressed, size as usize)?
-    } else {
-        let decoder = zstd::stream::read::Decoder::with_buffer(block.compressed.as_slice())?;
-        let mut decoded = Vec::new();
-        decoder
-            .take(size.saturating_add(1))
-            .read_to_end(&mut decoded)?;
-        decoded
-    };
+    let container = zstd::bulk::decompress(&block.compressed, size as usize)?;
+    drop(block.compressed);
     if container.len() as u64 != size {
         return Err(corrupted("block content size mismatch"));
     }
     let mut payload = container.as_slice();
     let flags = read_u32(&mut payload)?;
-    if flags & !(PACKED_SEQUENCE | PACKED_QUALITY | TRANSPOSED_IDS) != 0 {
-        return Err(corrupted("unknown block transform"));
+    if flags
+        & !(PACKED_SEQUENCE
+            | PACKED_QUALITY
+            | TRANSPOSED_IDS
+            | REFERENCED_SEQUENCES
+            | NUMERIC_IDS
+            | MODELED_QUALITY)
+        != 0
+        || flags & (TRANSPOSED_IDS | NUMERIC_IDS) == TRANSPOSED_IDS | NUMERIC_IDS
+        || flags & (PACKED_SEQUENCE | REFERENCED_SEQUENCES)
+            == PACKED_SEQUENCE | REFERENCED_SEQUENCES
+        || flags & (PACKED_QUALITY | MODELED_QUALITY) == PACKED_QUALITY | MODELED_QUALITY
+    {
+        return Err(corrupted("unknown or conflicting block transforms"));
     }
+    let id_size = to_usize(read_u64(&mut payload)?)?;
     let seq_size = to_usize(read_u64(&mut payload)?)?;
     let qual_size = to_usize(read_u64(&mut payload)?)?;
 
     let table_size = (block.records as usize)
-        .checked_mul(16)
+        .checked_mul(12)
         .ok_or_else(|| corrupted("oversized length table"))?;
     let (table, fields) = payload
         .split_at_checked(table_size)
         .ok_or_else(|| corrupted("truncated length table"))?;
     let mut lengths = Vec::with_capacity(block.records as usize);
-    let mut sums = [0_u64; 4];
-    for row in table.chunks_exact(16) {
+    let mut sums = [0_u64; 3];
+    for row in table.chunks_exact(12) {
         let lengths_row =
             std::array::from_fn(|i| u32::from_le_bytes(row[i * 4..i * 4 + 4].try_into().unwrap()));
+        if lengths_row.contains(&0) {
+            return Err(corrupted("empty FASTQ line in length table"));
+        }
         for (sum, len) in sums.iter_mut().zip(lengths_row) {
             *sum += u64::from(len);
         }
@@ -529,53 +609,71 @@ fn decode_block(block: CompressedBlock) -> Result<Vec<u8>, FqFoldError> {
     }
     let plain_size = sums
         .into_iter()
-        .try_fold(0_u64, u64::checked_add)
+        .try_fold(u64::from(block.records) * 2, u64::checked_add)
         .ok_or_else(|| corrupted("oversized FASTQ block"))?;
-    let [id_sum, seq_sum, plus_sum, qual_sum] = sums;
-    let seq_sum = to_usize(seq_sum)?;
-    let qual_sum = to_usize(qual_sum)?;
-    let (ids, rest) = split_field(fields, to_usize(id_sum)?)?;
-    let (seq, rest) = split_field(rest, seq_size)?;
-    let (plus, qual) = split_field(rest, to_usize(plus_sum)?)?;
+    if plain_size > MAX_RESTORED_BYTES as u64 {
+        return Err(corrupted("restored FASTQ block exceeds the size limit"));
+    }
+    let [id_sum, seq_sum, qual_sum] = [to_usize(sums[0])?, to_usize(sums[1])?, to_usize(sums[2])?];
+    let (ids, rest) = split_field(fields, id_size)?;
+    let (seq, qual) = split_field(rest, seq_size)?;
     if qual.len() != qual_size {
         return Err(corrupted("quality field size mismatch"));
     }
-    let untransposed_ids;
-    let ids = if flags & TRANSPOSED_IDS != 0 {
-        untransposed_ids = transform::untranspose_ids(ids, &lengths)
+    let decoded_ids;
+    let ids = if flags & NUMERIC_IDS != 0 {
+        decoded_ids =
+            ids::unpack(ids, &lengths, id_sum).ok_or_else(|| corrupted("invalid numeric IDs"))?;
+        &decoded_ids
+    } else if flags & TRANSPOSED_IDS != 0 {
+        if ids.len() != id_sum {
+            return Err(corrupted("transposed ID field length mismatch"));
+        }
+        decoded_ids = transform::untranspose_ids(ids, &lengths)
             .ok_or_else(|| corrupted("invalid transposed IDs"))?;
-        &untransposed_ids
+        &decoded_ids
     } else {
         ids
     };
-    let unpacked_seq;
-    let seq = if flags & PACKED_SEQUENCE != 0 {
-        unpacked_seq = transform::unpack_sequences(seq, &lengths, seq_sum)
+    let decoded_seq;
+    let seq = if flags & REFERENCED_SEQUENCES != 0 {
+        decoded_seq = sequence::unpack(seq, &lengths, seq_sum)
+            .ok_or_else(|| corrupted("invalid referenced sequences"))?;
+        &decoded_seq
+    } else if flags & PACKED_SEQUENCE != 0 {
+        decoded_seq = transform::unpack_sequences(seq, &lengths, seq_sum)
             .ok_or_else(|| corrupted("invalid packed sequences"))?;
-        &unpacked_seq
+        &decoded_seq
     } else {
         seq
     };
-    let unpacked_qual;
-    let qual = if flags & PACKED_QUALITY != 0 {
-        unpacked_qual = transform::unpack_qualities(qual, qual_sum)
+    let decoded_qual;
+    let qual = if flags & MODELED_QUALITY != 0 {
+        decoded_qual = quality::unpack(qual, seq, &lengths, qual_sum)
+            .ok_or_else(|| corrupted("invalid modeled qualities"))?;
+        &decoded_qual
+    } else if flags & PACKED_QUALITY != 0 {
+        decoded_qual = transform::unpack_qualities(qual, qual_sum)
             .ok_or_else(|| corrupted("invalid packed qualities"))?;
-        &unpacked_qual
+        &decoded_qual
     } else {
         qual
     };
-    if seq.len() != seq_sum || qual.len() != qual_sum {
-        return Err(corrupted("sequence or quality length mismatch"));
+    if ids.len() != id_sum || seq.len() != seq_sum || qual.len() != qual_sum {
+        return Err(corrupted("FASTQ field length mismatch"));
     }
 
     let mut plain = Vec::new();
     plain
         .try_reserve_exact(to_usize(plain_size)?)
         .map_err(io::Error::other)?;
-    let mut fields = [ids, seq, plus, qual];
-    for [id, seq, plus, qual] in lengths {
-        for (field, len) in fields.iter_mut().zip([id, seq, plus, qual]) {
+    let mut fields = [ids, seq, qual];
+    for lengths in lengths {
+        for (index, (field, len)) in fields.iter_mut().zip(lengths).enumerate() {
             let (line, rest) = field.split_at(len as usize);
+            if index == 2 {
+                plain.extend_from_slice(b"+\n");
+            }
             plain.extend_from_slice(line);
             *field = rest;
         }
@@ -610,9 +708,7 @@ fn read_u64(input: &mut impl Read) -> Result<u64, FqFoldError> {
 }
 
 fn memory_bytes(mib: u64) -> usize {
-    usize::try_from(mib)
-        .unwrap_or(usize::MAX)
-        .saturating_mul(MIB)
+    mib.min(MAX_MEMORY_MIB) as usize * MIB
 }
 
 fn worker_count(requested: usize, affordable: usize) -> usize {

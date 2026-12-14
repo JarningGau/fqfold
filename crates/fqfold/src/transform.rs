@@ -8,7 +8,7 @@ const CODES: [u8; 256] = {
     }
     codes
 };
-const UNPACK: [[u8; 4]; 256] = {
+pub(crate) const UNPACK: [[u8; 4]; 256] = {
     let mut unpack = [[0; 4]; 256];
     let mut index = 0;
     while index < 256 {
@@ -25,7 +25,7 @@ const UNPACK: [[u8; 4]; 256] = {
 /// Pack each LF-terminated sequence independently. A byte per read describes
 /// a terminal homopolymer omitted from the packed bases. Sparse non-ACGT
 /// bytes are stored verbatim with their offsets in the original field.
-pub(crate) fn pack_sequences(sequences: &[u8], lengths: &[[u32; 4]]) -> Option<Vec<u8>> {
+pub(crate) fn pack_sequences(sequences: &[u8], lengths: &[[u32; 3]]) -> Option<Vec<u8>> {
     let mut packed = Vec::with_capacity(lengths.len() + sequences.len() / 4);
     packed.resize(lengths.len(), 0);
     let mut exceptions = Vec::new();
@@ -74,7 +74,7 @@ pub(crate) fn pack_sequences(sequences: &[u8], lengths: &[[u32; 4]]) -> Option<V
 
 pub(crate) fn unpack_sequences(
     packed: &[u8],
-    lengths: &[[u32; 4]],
+    lengths: &[[u32; 3]],
     raw_size: usize,
 ) -> Option<Vec<u8>> {
     let (tails, mut packed) = packed.split_at_checked(lengths.len())?;
@@ -104,7 +104,7 @@ pub(crate) fn unpack_sequences(
 
 /// Group bytes from equal-width IDs by column, so the repeated text and
 /// individual digits become contiguous in the zstd input.
-pub(crate) fn transpose_ids(ids: &[u8], lengths: &[[u32; 4]]) -> Option<Vec<u8>> {
+pub(crate) fn transpose_ids(ids: &[u8], lengths: &[[u32; 3]]) -> Option<Vec<u8>> {
     let width = id_width(lengths)?;
     if lengths.len() < 32 {
         return None;
@@ -122,7 +122,7 @@ pub(crate) fn transpose_ids(ids: &[u8], lengths: &[[u32; 4]]) -> Option<Vec<u8>>
     Some(transposed)
 }
 
-pub(crate) fn untranspose_ids(ids: &[u8], lengths: &[[u32; 4]]) -> Option<Vec<u8>> {
+pub(crate) fn untranspose_ids(ids: &[u8], lengths: &[[u32; 3]]) -> Option<Vec<u8>> {
     let width = id_width(lengths)?;
     let mut restored = vec![0; ids.len()];
     for start in (0..lengths.len()).step_by(256) {
@@ -137,7 +137,7 @@ pub(crate) fn untranspose_ids(ids: &[u8], lengths: &[[u32; 4]]) -> Option<Vec<u8
     Some(restored)
 }
 
-fn id_width(lengths: &[[u32; 4]]) -> Option<usize> {
+fn id_width(lengths: &[[u32; 3]]) -> Option<usize> {
     let width = lengths.first()?[0];
     ((1..=256).contains(&width) && lengths.iter().all(|row| row[0] == width))
         .then_some(width as usize)

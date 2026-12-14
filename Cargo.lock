@@ -185,7 +185,7 @@ dependencies = [
 
 [[package]]
 name = "fqfold"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -197,7 +197,7 @@ dependencies = [
 
 [[package]]
 name = "fqfold-cli"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "clap",

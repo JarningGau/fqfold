@@ -3,7 +3,8 @@
 ## Target use case
 
 FQFold helps sequencing labs store raw FASTQ data in less space and use it
-again in their existing analysis pipelines. Its primary users are labs that
+again in their existing analysis pipelines. FQFold targets short-read FASTQ.
+Its primary users are labs that
 produce large volumes of sequencing data and rely on external drives for
 long-term storage. In our lab, even gzip-compressed FASTQ takes up substantial
 space in cold storage.
@@ -15,15 +16,16 @@ standard input.
 ## Design goals
 
 - **Compact, lossless archives.** Use the [FF format](FORMAT.md) to reduce
-  storage usage compared with `fastq.gz`. Restoring a gzip file must reproduce
-  the original FASTQ bytes after decompression.
+  storage usage compared with `fastq.gz`. Restoration preserves full read
+  names, bases, qualities, and order. FASTQ separators are normalized to `+`
+  followed by LF.
 - **Competitive performance.** Keep archiving and restoring fast enough for
   routine use. Aim for archive sizes comparable to those of open-source FASTQ
   compressors.
 - **Streaming I/O.** Support standard input and output for both compression and
   decompression. Provide plain or gzip-compressed FASTQ on output so compatible
   downstream tools can read from a pipe without an intermediate file on disk.
-- **Recovery from limited corruption.** FF v1 uses block checksums to detect
+- **Recovery from limited corruption.** FF v2 uses block checksums to detect
   corruption. Optional Reed–Solomon parity protects the on-disk header,
   compressed blocks, and totals. A seekable audit locates damaged slices,
   and repair reconstructs slices within each stripe's parity budget in a new
@@ -36,7 +38,7 @@ standard input.
 Use the original `fastq.gz` files as the storage baseline. On the same inputs
 and hardware, measure archive size, time to compress from `fastq.gz`, and time
 to restore both plain FASTQ and `fastq.gz`. Verify that each round trip
-preserves the FASTQ bytes. When comparing another tool such as NYX, record
+preserves the expected FASTQ with normalized plus lines. When comparing another tool such as NYX, record
 its revision, settings, and any staging or gzip processing in the timed path.
 
 The [benchmark report](BENCHMARK.md) records the parameter sweep on four

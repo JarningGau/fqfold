@@ -13,3 +13,13 @@ Initial release.
 - Reads plain FASTQ, gzip, or BGZF; writes plain FASTQ or gzip-compressed FASTQ.
 - Parallel pack/unpack with bounded queues and ordered block writes.
 - Static Linux x86_64 binary via `scripts/publish-dist.sh`.
+
+## 1.0.0 — 2026-12-14
+
+- Introduced FF v2 for lossless storage of full read names, sequences, and
+  quality scores in input order. Unpack reconstructs each plus line as `+\n`.
+- Improved short-read compression with numeric read-name templates, in-block
+  sequence references, and context models for quality scores.
+- Raised the default memory budget to 2 GiB and added limits on block sizes
+  and parallel work. The new binary reads FF v2 archives. Use FQFold 0.1.0
+  to restore existing FF v1 archives.

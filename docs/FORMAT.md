@@ -1,13 +1,13 @@
 # FF archive format
 
-FF (`.ff`) stores lossless FASTQ in independently compressed zstd blocks. All
-multi-byte integers are little-endian.
+FF (`.ff`) preserves full read names, sequences, and quality scores in order.
+Each block is an independent zstd frame. Fixed-width integers are little-endian.
 
 ## 1. Format version
 
-Writers emit version 1. Readers MUST reject any other version and any
+Writers emit version 2. Readers MUST reject any other version and any
 unknown header or block flags. Gzip wrapping of input or output is outside
-the archive. The decoded archive contains the original plain FASTQ bytes.
+the archive. Each restored record includes a generated `+\n` line.
 
 ## 2. Magic number
 
@@ -20,12 +20,12 @@ Every archive begins with this 8-byte signature.
 Readers MUST identify FF by the signature. `.ff` is the conventional filename
 extension.
 
-## 3. Version 1 layout
+## 3. Version 2 layout
 
 ```text
 [header 24 bytes, or 36 with ECC]
   magic[8]
-  version_u32          = 1
+  version_u32          = 2
   block_records_u32    // encoder hint: target records per block (informational)
   zstd_level_i32       // encoder hint: zstd level used (informational)
   flags_u32            // bit 0: ECC_ENABLED
@@ -60,7 +60,11 @@ Notes:
   locator for archives with ECC.
 - ECC is optional. With flags zero, both the geometry fields in the header and
   the ECC region are absent.
-- `compressed_size` MUST be greater than zero.
+- `records` MUST be at most 256,000. A block may restore at most 56 MiB.
+  `container_size` is limited to 56 MiB plus 28 bytes and 12 bytes for each
+  of the maximum 256,000 records. `compressed_size` MUST be greater than
+  zero and at most the zstd single-frame compression bound for
+  `container_size`.
 - Readers MUST verify the block header CRC before using the sizes to read or
   decompress a block.
 - After decoding all blocks, `total_records` and `total_plain_bytes` MUST equal
@@ -78,36 +82,38 @@ Each zstd frame decompresses to one container:
 
 ```text
 flags_u32
-seq_payload_len_u64     // size of the sequence field as stored (packed or raw)
-qual_payload_len_u64    // size of the quality field as stored (packed or raw)
-length_table[records][4] of u32
-  // per record: [id_len, seq_len, plus_len, qual_len]
-  // each length includes the line terminator bytes as stored in the FASTQ
-ids || sequences || plus || qualities
+id_payload_len_u64
+seq_payload_len_u64
+qual_payload_len_u64
+length_table[records][3] of u32
+  // per record: [id_len, seq_len, qual_len]
+  // each length includes any stored line terminator
+ids || sequences || qualities
 ```
 
-Field concatenation order is always ID stream, sequence stream, plus stream,
-quality stream. Lengths in the table describe the **restored** (unpacked /
-untransposed) line sizes, including terminators.
+The payload lengths describe the stored streams. The table describes the
+restored lengths. All three restored lengths in every row are positive.
 
 ### 4.1 Flag bits
 
 | Bit | Mask | Name | Meaning when set |
 |----:|-----:|------|------------------|
-| 0 | `0x1` | `PACKED_SEQUENCE` | Sequence payload uses §5.1 packing |
-| 1 | `0x2` | `PACKED_QUALITY` | Quality payload uses §5.2 packing |
-| 2 | `0x4` | `TRANSPOSED_IDS` | ID payload uses §5.3 transpose |
+| 0 | `0x01` | `PACKED_SEQUENCE` | Sequence packing in `5.1 |
+| 1 | `0x02` | `PACKED_QUALITY` | Quality run-length coding in `5.2 |
+| 2 | `0x04` | `TRANSPOSED_IDS` | ID transposition in `5.3 |
+| 3 | `0x08` | `REFERENCED_SEQUENCES` | In-block sequence references in `5.4 |
+| 4 | `0x10` | `NUMERIC_IDS` | Numeric ID templates in `5.5 |
+| 5 | `0x20` | `MODELED_QUALITY` | Quality context modeling in `5.6 |
 
-Any other bit set → corrupt archive.
-
-Writers MAY leave a transform unset when the packed form is not smaller or the
-eligibility rules fail. Plus lines are never transformed.
+Each stream uses at most one transform. A stream with no transform is
+stored raw. Unknown flags and conflicting transforms are invalid.
 
 ### 4.2 Reconstructing FASTQ
 
-For each record `i` in order, emit four slices from the four restored streams
-with lengths from `length_table[i]`. The concatenation MUST equal the original
-FASTQ bytes for that record (including `\n` or `\r\n` as present).
+For each record, emit its ID and sequence slices, the two bytes `0x2B 0x0A`,
+and its quality slice. The ID, sequence, and quality slices preserve the
+input bytes and their terminators. The footer includes two restored bytes
+per record for the generated plus line.
 
 ## 5. Optional transforms
 
@@ -180,6 +186,86 @@ is stored at offset `c * records + r`, using zero-based indices and including
 the ID line terminators. The implementation processes up to 256 rows at a
 time when copying bytes to and from these offsets.
 
+### 5.4 In-block sequence references (`REFERENCED_SEQUENCES`)
+
+The payload begins with four unsigned varints giving the byte sizes of
+the command, span, substitution, and packed literal streams, in that
+order. The streams follow in that order, then the literal exceptions.
+All varints in ``5.4–5.6 use unsigned LEB128.
+
+Each sequence line ends in LF. Read one command varint per record.
+A command of zero is literal. Otherwise the upper bits (`command >> 2`)
+give the positive record distance to an already decoded sequence. Bit 0
+chooses its reverse complement and bit 1 indicates a full copy from
+source offset zero. Reverse complementation exchanges `A/T` and `C/G`,
+reverses the byte order, and leaves other byte values unchanged.
+
+For a full copy, copy `seq_len - 1` bases from the chosen orientation. For
+other references read four span varints: destination start, oriented
+source start, copy length, and substitution count. Decode literal bases
+before and after the copied span. For each substitution read a varint
+position delta followed by the replacement byte. The first delta is
+relative to the start of the copied span. Later deltas are relative to
+the previous substitution position plus one. Append LF to each sequence.
+
+Literal bases form one continuous stream using the `ACTG` 2-bit alphabet
+from `5.1, low bits first. The final byte is padded if needed. The
+exception stream contains pairs of a varint position delta and a literal
+byte. Positions count only literal bases, and deltas use the same
+first-position and later-position rules as substitutions.
+
+### 5.5 Numeric ID templates (`NUMERIC_IDS`)
+
+The first byte gives the number of decimal columns (1–32). The template
+stores one more literal fragment than columns. Each fragment and then
+each numeric column is prefixed by its byte length as a varint.
+
+Reconstruct an ID by alternating template fragments and decimal values
+from the columns. Each column starts with previous value zero. For each
+record read a tagged varint. The upper bits (`tag >> 1`) store the
+ZigZag-coded difference from the previous column value. The low bit
+indicates an additional byte giving the leading-zero count. Update the
+previous value, write any leading zeros, then write the ordinary decimal
+representation of the value. Each resulting numeric field is at most
+18 digits.
+
+### 5.6 Quality context modeling (`MODELED_QUALITY`)
+
+The quality and sequence lengths agree for each record. Each quality
+line ends in LF. Only bytes before that LF enter the model. The payload
+starts with a mode byte and an alphabet-size byte. The alphabet follows
+as a table from symbol indices to original bytes. Mode 0 supports up to
+8 symbols. Mode 1 uses the 94 printable Phred bytes in ASCII order
+(`!` through `~`). For mode 0, one class byte (0–7) follows the alphabet
+for each record. These are encoder classification hints stored explicitly.
+
+Next comes the model table byte length as a varint and then the table.
+Each active context contains a varint index gap and a one-byte count of
+symbols with positive frequency. The first gap is relative to zero.
+Later gaps are relative to the previous context index plus one. Each
+symbol is stored as a byte index. Its frequency follows as a varint,
+except for the last symbol, whose frequency brings the row total to 1024.
+Cumulative frequencies follow the stored order of symbols.
+
+The two previous symbol indices (`p1`, `p2`) start at the alphabet size for
+each record. The position area is 0 for positions below 12, 1 for positions
+12–23, 3 for the final 12 positions after those tests, and 2 otherwise.
+Positions are zero-based. The context index is computed as follows.
+
+- Mode 0 uses `((p1 * (alphabet_size + 1) + p2) * 4 + area) * 8 + class`.
+- Mode 1 uses `((p1 * 24 + floor(p2 / 4)) * 4 + area) * 4 + base`, where
+  `base` is `(sequence_byte >> 1) & 3` at the current position.
+
+Four rANS streams follow the table. Each stores the renormalization
+byte count as a varint, the initial `u32` state, and the indicated bytes.
+Stream `i` handles records whose zero-based index modulo 4 is `i`. For
+each symbol, let `slot = state & 1023` and find the symbol whose frequency
+interval contains `slot`. Update the state to
+`freq * (state >> 10) + slot - cumulative_freq`. If the result is below
+32,768, shift it left 16 bits and insert the next little-endian `u16`
+from that stream. After the expected records, each stream must be fully
+consumed and have state 32,768.
+
 ## 6. zstd framing
 
 - Each block’s `compressed` field is a complete zstd frame.
@@ -189,10 +275,12 @@ time when copying bytes to and from these offsets.
 
 ## 7. FASTQ input model
 
-- Records are four successive reads of `read_until(0x0A)`.
-- Line lengths include the terminating `\n` when present. A CR before LF is
-  part of the line bytes and is preserved.
-- Truncation mid-record is invalid input for writers.
+- Records consist of four successive lines. The encoder consumes the
+  whole third line and omits it from storage.
+- Stored line lengths include the terminating `\n` when present. A CR
+  before LF on a stored line is preserved.
+- Truncation mid-record is invalid input for writers. A normalized record
+  may use at most 16 MiB, counting the generated plus line.
 - Parallelism and block sizing are encoder choices; they do not change the
   container grammar above.
 
@@ -260,15 +348,15 @@ calculation must match the actual file length.
 
 ## 9. Conformance checklist for alternate implementations
 
-An FF v1 decoder meets the following requirements.
+An FF v2 decoder meets the following requirements.
 
 1. Rejects an invalid signature, version, or block flag.
 2. Reads the header, blocks, totals, and any ECC region as specified.
-3. Restores the FASTQ bytes provided to the encoder.
+3. Restores names, sequences, and qualities in order with generated plus lines.
 4. Validates the totals and rejects trailing bytes.
 5. For ECC archives, verifies the protected bytes and ECC region.
 
-An FF v1 writer emits archives that meet these rules and uses only the flags
+An FF v2 writer emits archives that meet these rules and uses only the flags
 defined in this specification.
 
 ## 10. Document history
@@ -276,3 +364,4 @@ defined in this specification.
 | Date | Change |
 |------|--------|
 | 2026-12-10 | FF v1 specifies the streaming archive with optional stripe ECC. |
+| 2026-12-14 | FF v2 omits the plus stream and adds ID, sequence, and quality transforms. |

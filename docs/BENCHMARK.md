@@ -1,5 +1,109 @@
 # FQFold benchmarks
 
+## FF v2 short-read comparison with SPRING
+
+On December 14, 2026, we retested the 24 short-read files in
+`data/benchmark-1M-subsets` with the static FQFold 0.1.0 and 1.0.0 binaries.
+Each version ran three times per file with eight workers, level 6, ECC off,
+and that version's default memory budget. We alternated version order, pinned
+both to the same logical CPUs as the original run (0, 2, 4, 6, 8, 10, 12, 14),
+and timed plain FASTQ and archive I/O on the local ext4 filesystem. FQFold
+throughput uses the sum of per-file median wall times. Peak RSS uses the
+highest observed value. The SPRING row comes from the original comparison's
+single trial per file using those same inputs and CPU affinity.
+
+Input preparation and SHA-256 validation ran outside the timer. Every
+FQFold 1.0.0 restore matched the source FASTQ with its third lines replaced
+by `+\n`. This check covers full read names, sequences, qualities, and record
+order. FQFold 0.1.0 matched the original input bytes. The follow-up targets
+short reads.
+
+| Tool | Archive / gzip | Pack MiB/s | Unpack MiB/s | Pack peak RSS MiB | Unpack peak RSS MiB |
+|---|---:|---:|---:|---:|---:|
+| FQFold 0.1.0 | 75.21% | 971.6 | 2,226.5 | 272.6 | 289.5 |
+| FQFold 1.0.0 | 59.21% | 723.1 | 1,113.6 | 644.3 | 647.1 |
+| SPRING 1.1.1 | 55.37% | 31.2 | 69.5 | 2,243.5 | 1,708.2 |
+
+FQFold 1.0.0 produced 21.3% fewer archive bytes than 0.1.0 and 6.9% more
+than SPRING. Five of the 24 archives beat SPRING and 14 were at most 10%
+larger. The largest gap was 35.0% on
+`5k_pbmc_protein_v3_gex_S1_L001_R2_001`. Compared with FQFold 0.1.0,
+throughput fell 25.6% for pack and 50.0% for unpack. FQFold 1.0.0 packed
+23.2 times as fast as SPRING and unpacked 16.0 times as fast on these files.
+
+For a speed comparison, a single `--level 3` trial per file produced
+archives totaling 74.87% of input gzip bytes. Pack throughput was
+1,281.7 MiB/s and unpack throughput was 2,085.4 MiB/s. The same
+normalized FASTQ SHA-256 checks passed for all 24 files.
+[Level 3 measurements](../benchmark/results/fqfold-v1.0.0-short-2026-12-14/level3-trials.csv)
+
+A separate streaming stress test used five copies of the
+`SRR5528637_2` FASTQ (2.95 GiB), requested 64 workers and an 8 GiB memory
+budget, and imposed an 8 GiB address-space limit on the process. The decoded
+SHA-256 matched the concatenated input, and peak RSS was 700.7 MiB for pack
+and 1,143.4 MiB for unpack.
+
+The [per-trial CSV](../benchmark/results/fqfold-v1.0.0-short-2026-12-14/trials.csv)
+and [summary CSV](../benchmark/results/fqfold-v1.0.0-short-2026-12-14/summary.csv)
+are in the local benchmark results.
+
+## Eight-thread comparison with SPRING and DSRC
+
+On December 14, 2026, we measured each file in `data/benchmark-1M-subsets`
+once per tool on an Intel Core i9-13900K under WSL2. Each mate ran
+independently. All commands requested eight threads and used the same
+CPU set (0, 2, 4, 6, 8, 10, 12, 14). Runs were sequential, rotating the
+first tool across inputs. We used the following builds and settings.
+
+- FQFold 0.1.0 from `dist/`, level 6, 1,024 MiB budget and ECC off
+- SPRING 1.1.1 (Bioconda h4ac6f70_3), ordered, lossless qualities and
+  `-l` for ONT only
+- DSRC 2.02 (Bioconda 2015.06.04 hdcf5f25_8), default DNA and quality
+  modes, all fields retained
+
+Each tool used its default compression strength. Timed commands read or
+wrote plain FASTQ and included regular-file I/O through process exit with
+normal filesystem caching. Gzip decoding and validation ran outside the
+timer. Archive percentage divides total archive bytes by the corresponding
+original gzip bytes. Throughput divides total original FASTQ MiB by total
+wall seconds. Each RSS column shows the highest per-process peak recorded
+by GNU time across that group. Single trials can be sensitive to system load.
+
+### Short reads with byte-identical restoration by all three tools
+
+| Tool | Files | Archive / gzip | Saved | Pack MiB/s | Unpack MiB/s | Pack RSS MiB | Unpack RSS MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| FQFold | 13 | 75.65% | 24.35% | 948.4 | 2,180.1 | 256.0 | 242.7 |
+| SPRING | 13 | 58.34% | 41.66% | 26.0 | 59.0 | 2,243.5 | 1,708.2 |
+| DSRC | 13 | 79.18% | 20.82% | 1,079.2 | 1,092.6 | 356.5 | 311.4 |
+
+### All 24 short-read files
+
+| Tool | Files | Archive / gzip | Saved | Pack MiB/s | Unpack MiB/s | Pack RSS MiB | Unpack RSS MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| FQFold | 24 | 75.21% | 24.79% | 971.3 | 2,112.5 | 269.4 | 282.3 |
+| SPRING | 24 | 55.37% | 44.63% | 31.2 | 69.5 | 2,243.5 | 1,708.2 |
+| DSRC | 24 | 75.31% | 24.69% | 1,156.4 | 1,233.5 | 356.5 | 317.1 |
+
+FQFold and DSRC restored all 24 files byte for byte. SPRING matched 13
+original FASTQ hashes. For the other 11, the restored SHA-256 matched
+the input after replacing the repeated header on each third line with
+just `+`. The table includes these native SPRING outputs without any
+extra steps to restore the third lines.
+
+### ONT long reads
+
+The single ONT file (`SRR24715155_1.1M.fastq.gz`, 600,000 reads) accounted
+for 75.2% of the input gzip bytes. FQFold restored the original FASTQ
+exactly. SPRING changed only the third lines. DSRC aborted during compression
+with an assertion in `FastqStream.cpp:96`. Retrying with 64 and 256 MB
+buffers also failed, so DSRC has no ONT throughput or archive size.
+
+| Tool | Files | Archive / gzip | Saved | Pack MiB/s | Unpack MiB/s | Pack RSS MiB | Unpack RSS MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| FQFold | 1 | 88.13% | 11.87% | 1,075.8 | 1,213.9 | 252.8 | 211.8 |
+| SPRING | 1 | 79.89% | 20.11% | 56.1 | 62.1 | 9,792.4 | 8,963.7 |
+
 ## Parameter sweep on `data/small-test`
 
 The December 10, 2026 run used four gzip inputs (`M3_R1`, `M3_R2`, `Z252_R1`,

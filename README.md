@@ -111,6 +111,11 @@ that version's plain FASTQ output into the current version's `pack`.
 
 ## Benchmark
 
+The [fault-injection benchmark](docs/FAULT_BENCHMARK.md) describes seven
+damage models and shows the measured ECC boundary, metadata redundancy and
+partial read recovery. Each run produces an offline `index.html` report,
+publication figures and TSV data.
+
 The [benchmark report](docs/BENCHMARK.md) includes FF v3 ECC measurements,
 the 8-thread comparison of FQFold 0.1.0, FQFold 1.0.0, SPRING and DSRC, the
 short-read follow-up, and earlier parameter sweeps.

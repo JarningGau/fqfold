@@ -9,3 +9,6 @@
 data/
 github/
 benchmark/
+
+# Python benchmark
+__pycache__/

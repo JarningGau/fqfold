@@ -13,7 +13,7 @@
 - [ ] 在引言/讨论中坦诚说明 FQFold 受 NYX 分流思想启发，并清晰界定差异化贡献：
   - 无需预训练模型，采用自研轻量 Rust + zstd 流水线；
   - 公开透明的 FF v2 二进制规范（`docs/FORMAT.md`）；
-  - 零依赖静态 Linux 二进制与极低有界内存（<0.5 GiB RSS）的流式 `.fq.gz` 替代；
+  - 零依赖静态 Linux 二进制与有界内存的流式 `.fq.gz` 替代。1.0.0 在 8 线程短读长对比中峰值约 646–654 MiB RSS，ONT 压缩峰值 734 MiB；
   - 内置 Reed–Solomon 条带 ECC（`audit` / `repair`）抗冷盘坏道能力。
 
 ## 2. Figure 1：FQFold 格式设计原理及内置功能
@@ -32,14 +32,14 @@
 
 ## 4. Figure 2：与同类软件的 Benchmark 结果
 
-- [ ] **将 Peak RAM（峰值内存）纳入主图展示**（如压缩率 vs 吞吐量散点图并用点大小/颜色编码峰值内存，或单设内存子图），突出 FQFold 8 线程仅 ~260–410 MiB RSS 的低内存优势。
+- [ ] **将 Peak RAM（峰值内存）纳入主图展示**（如压缩率 vs 吞吐量散点图并用点大小/颜色编码峰值内存，或单设内存子图）。1.0.0 在 8 线程、24 份短读长上的峰值约 646 / 654 MiB，SPRING 约 2,244 / 1,708 MiB，DSRC 约 357 / 317 MiB；0.1.0 约 269 / 282 MiB。
 - [ ] 完善横向对比软件清单，覆盖三类基线：
   - 通用压缩工具：`gzip` / `pigz`、`zstd`；
-  - 开源专用无损 FASTQ 工具：`repaq`、`SPRING`（lossless 模式）、`NAF`、`NYX` 或 `zDUR`；
-  - 在图/附表中明确标注各工具是否保留**读名、碱基、质量值和顺序**、**流式 I/O**、**直接读写 `.fq.gz`** 与 **内建 ECC**。
+  - 开源专用无损 FASTQ 工具：已测 `SPRING`（lossless、保序）和 `DSRC`；仍可补 `repaq`、`NAF`、`NYX` 或 `zDUR`；
+  - 在图/附表中明确标注各工具是否保留**读名、碱基、质量值和顺序**、**流式 I/O**、**直接读写 `.fq.gz`** 与 **内建 ECC**。1.0.0 与 SPRING 会把第三行写成 `+`。
 - [ ] 补充公开可复现标准数据集：
-  - 在现有实验室多模态数据（空间转录组、scRNA-seq、扩增子、DBiT-TAPS）之外，补充 1–2 个公开 SRA / GIAB 经典短读长数据集；
-  - 可选补充 1 个 ONT / PacBio 长读长数据集，验证变长读段兼容性。
+  - `data/benchmark-1M-subsets` 已覆盖公开短读长子集（WGS、扩增子、RNA-seq、ATAC、WGBS、WES、scRNA、空间转录组等）；GIAB 经典集仍可再补；
+  - 已测 1 份 ONT 长读长（`SRR24715155`）；PacBio 仍可选。
 
 ## 5. Figure 3：硬盘损坏性测试与 ECC 代价评估（全文核心亮点）
 

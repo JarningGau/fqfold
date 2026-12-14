@@ -35,12 +35,17 @@ standard input.
 
 ## Benchmark baselines
 
-Use the original `fastq.gz` files as the storage baseline. On the same inputs
-and hardware, measure archive size, time to compress from `fastq.gz`, and time
-to restore both plain FASTQ and `fastq.gz`. Verify that each round trip
-preserves the expected FASTQ with normalized plus lines. When comparing another tool such as NYX, record
-its revision, settings, and any staging or gzip processing in the timed path.
+Use the original `fastq.gz` files as the storage baseline. Archive percentage
+divides archive bytes by those original gzip bytes. The current 8-thread
+comparison times conversion between plain FASTQ and the archive; gzip decoding
+and SHA-256 checks run outside the timer and must be recorded when they are
+excluded. Verify that each FQFold 1.0.0 round trip preserves full read names,
+sequences, qualities, and order, with plus lines normalized to `+\n`. When
+comparing another tool such as SPRING, DSRC, or NYX, record its revision,
+settings, and any staging or gzip processing in the timed path.
 
-The [benchmark report](BENCHMARK.md) records the parameter sweep on four
-`data/small-test` inputs and the whole-file gzip round-trip results available
-in the local benchmark workspace.
+The [benchmark report](BENCHMARK.md) records the 8-thread FQFold 0.1.0 /
+1.0.0, SPRING and DSRC comparison on `data/benchmark-1M-subsets`, the
+short-read follow-up, the parameter sweep on four `data/small-test` inputs,
+and the whole-file gzip round-trip results available in the local benchmark
+workspace.

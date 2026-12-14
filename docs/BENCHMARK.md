@@ -9,8 +9,10 @@ and that version's default memory budget. We alternated version order, pinned
 both to the same logical CPUs as the original run (0, 2, 4, 6, 8, 10, 12, 14),
 and timed plain FASTQ and archive I/O on the local ext4 filesystem. FQFold
 throughput uses the sum of per-file median wall times. Peak RSS uses the
-highest observed value. The SPRING row comes from the original comparison's
-single trial per file using those same inputs and CPU affinity.
+highest observed value. These FQFold speeds are three-trial medians and can
+differ from the later single-trial four-tool table. The SPRING row comes from
+the original comparison's single trial per file using those same inputs and
+CPU affinity.
 
 Input preparation and SHA-256 validation ran outside the timer. Every
 FQFold 1.0.0 restore matched the source FASTQ with its third lines replaced
@@ -52,10 +54,14 @@ are in the local benchmark results.
 On December 14, 2026, we measured each file in `data/benchmark-1M-subsets`
 once per tool on an Intel Core i9-13900K under WSL2. Each mate ran
 independently. All commands requested eight threads and used the same
-CPU set (0, 2, 4, 6, 8, 10, 12, 14). Runs were sequential, rotating the
-first tool across inputs. We used the following builds and settings.
+CPU set (0, 2, 4, 6, 8, 10, 12, 14). FQFold 0.1.0, SPRING and DSRC ran
+sequentially, rotating the first tool across inputs. FQFold 1.0.0 was
+measured later the same day on the same inputs, CPU set and timing rules,
+without interleaving it with the other tools. We used the following builds
+and settings.
 
 - FQFold 0.1.0 from `dist/`, level 6, 1,024 MiB budget and ECC off
+- FQFold 1.0.0 from `dist/`, level 6, 2,048 MiB budget and ECC off
 - SPRING 1.1.1 (Bioconda h4ac6f70_3), ordered, lossless qualities and
   `-l` for ONT only
 - DSRC 2.02 (Bioconda 2015.06.04 hdcf5f25_8), default DNA and quality
@@ -68,12 +74,14 @@ timer. Archive percentage divides total archive bytes by the corresponding
 original gzip bytes. Throughput divides total original FASTQ MiB by total
 wall seconds. Each RSS column shows the highest per-process peak recorded
 by GNU time across that group. Single trials can be sensitive to system load.
+FQFold 1.0.0 unpack writes `+\n` on every third line.
 
-### Short reads with byte-identical restoration by all three tools
+### Short reads with byte-identical restoration by all four tools
 
 | Tool | Files | Archive / gzip | Saved | Pack MiB/s | Unpack MiB/s | Pack RSS MiB | Unpack RSS MiB |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| FQFold | 13 | 75.65% | 24.35% | 948.4 | 2,180.1 | 256.0 | 242.7 |
+| FQFold 0.1.0 | 13 | 75.65% | 24.35% | 948.4 | 2,180.1 | 256.0 | 242.7 |
+| FQFold 1.0.0 | 13 | 63.63% | 36.37% | 686.1 | 828.2 | 646.3 | 653.9 |
 | SPRING | 13 | 58.34% | 41.66% | 26.0 | 59.0 | 2,243.5 | 1,708.2 |
 | DSRC | 13 | 79.18% | 20.82% | 1,079.2 | 1,092.6 | 356.5 | 311.4 |
 
@@ -81,38 +89,45 @@ by GNU time across that group. Single trials can be sensitive to system load.
 
 | Tool | Files | Archive / gzip | Saved | Pack MiB/s | Unpack MiB/s | Pack RSS MiB | Unpack RSS MiB |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| FQFold | 24 | 75.21% | 24.79% | 971.3 | 2,112.5 | 269.4 | 282.3 |
+| FQFold 0.1.0 | 24 | 75.21% | 24.79% | 971.3 | 2,112.5 | 269.4 | 282.3 |
+| FQFold 1.0.0 | 24 | 59.21% | 40.79% | 709.7 | 967.5 | 646.3 | 653.9 |
 | SPRING | 24 | 55.37% | 44.63% | 31.2 | 69.5 | 2,243.5 | 1,708.2 |
 | DSRC | 24 | 75.31% | 24.69% | 1,156.4 | 1,233.5 | 356.5 | 317.1 |
 
-FQFold and DSRC restored all 24 files byte for byte. SPRING matched 13
-original FASTQ hashes. For the other 11, the restored SHA-256 matched
-the input after replacing the repeated header on each third line with
-just `+`. The table includes these native SPRING outputs without any
-extra steps to restore the third lines.
+FQFold 0.1.0 and DSRC restored all 24 files byte for byte. FQFold 1.0.0
+and SPRING matched 13 original FASTQ hashes. For the other 11, the
+restored SHA-256 matched the input after replacing the repeated header on
+each third line with just `+`. The table includes these native outputs
+without any extra steps to restore the third lines. FQFold 1.0.0 archives
+were 21.3% smaller than 0.1.0 and 6.9% larger than SPRING on these files.
 
 ### ONT long reads
 
 The single ONT file (`SRR24715155_1.1M.fastq.gz`, 600,000 reads) accounted
-for 75.2% of the input gzip bytes. FQFold restored the original FASTQ
-exactly. SPRING changed only the third lines. DSRC aborted during compression
-with an assertion in `FastqStream.cpp:96`. Retrying with 64 and 256 MB
-buffers also failed, so DSRC has no ONT throughput or archive size.
+for 75.2% of the input gzip bytes. FQFold 0.1.0 restored the original FASTQ
+exactly. FQFold 1.0.0 and SPRING changed only the third lines. DSRC aborted
+during compression with an assertion in `FastqStream.cpp:96`. Retrying with
+64 and 256 MB buffers also failed, so DSRC has no ONT throughput or archive
+size.
 
 | Tool | Files | Archive / gzip | Saved | Pack MiB/s | Unpack MiB/s | Pack RSS MiB | Unpack RSS MiB |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| FQFold | 1 | 88.13% | 11.87% | 1,075.8 | 1,213.9 | 252.8 | 211.8 |
+| FQFold 0.1.0 | 1 | 88.13% | 11.87% | 1,075.8 | 1,213.9 | 252.8 | 211.8 |
+| FQFold 1.0.0 | 1 | 87.75% | 12.25% | 1,080.3 | 1,640.1 | 734.3 | 427.1 |
 | SPRING | 1 | 79.89% | 20.11% | 56.1 | 62.1 | 9,792.4 | 8,963.7 |
 
 ## Parameter sweep on `data/small-test`
 
 The December 10, 2026 run used four gzip inputs (`M3_R1`, `M3_R2`, `Z252_R1`,
 and `Z252_R2`) totaling 242.2 MB compressed and 1,564 MB decoded. It used
-FQFold at `0e3872d`, built in release mode, and an Intel Core i9-13900K on WSL2.
-Each timed command ran with the same CPU affinity across 16 visible logical
-CPUs, a 1,024 MiB approximate memory budget, and a target of 50,000 records
-per block. The reported thread counts are requested workers. At a 1,024 MiB
-budget, levels 15 and above use at most seven compression workers.
+FQFold at git `0e3872d`, built in release mode before the FF v2 1.0.0 defaults,
+and an Intel Core i9-13900K on WSL2. That binary restored the original FASTQ
+bytes, including plus-line headers. Each timed command ran with the same CPU
+affinity across 16 visible logical CPUs, a 1,024 MiB approximate memory budget,
+and a target of 50,000 records per block. The reported thread counts are
+requested workers. At a 1,024 MiB budget, levels 15 and above use at most seven
+compression workers. Current FQFold 1.0.0 defaults are level 6, a 2,048 MiB
+budget, 150,000 records per block, and plus-line normalization on unpack.
 
 Each file and configuration ran three times in shuffled order. All three
 timed operations wrote regular files on the same filesystem. The timer
@@ -175,11 +190,19 @@ the target block size.
 
 ### Reproducing the sweep
 
-Build with `cargo build --locked --release -p fqfold-cli`. Sweep levels 1, 3,
-6, 9, 12, 15, and 19 at eight requested workers. At level 3, sweep 1, 2, 4,
-8, 12, and 16 requested workers. For the single-worker level comparison,
-also measure pack time at levels 6, 9, 12, and 15. Use new output paths in
-each trial. The commands for one configuration are shown below.
+These commands describe the December 10 protocol. Reproducing the published
+tables requires the `0e3872d` binary, the 1,024 MiB budget, the 50,000-record
+block target, and exact SHA-256 checks against the original decoded FASTQ.
+A current FQFold 1.0.0 build uses different defaults and writes `+\n` on every
+third line, so the archive sizes, times, and checksums will not match the
+tables above.
+
+Build with `cargo build --locked --release -p fqfold-cli` only when measuring
+the current source. Sweep levels 1, 3, 6, 9, 12, 15, and 19 at eight requested
+workers. At level 3, sweep 1, 2, 4, 8, 12, and 16 requested workers. For the
+single-worker level comparison, also measure pack time at levels 6, 9, 12,
+and 15. Use new output paths in each trial. The commands for one configuration
+are shown below.
 
 ```bash
 fqfold=./target/release/fqfold
@@ -200,11 +223,16 @@ gzip -dc restored.fq.gz | sha256sum
 
 ## Whole-file gzip round trips
 
-The separate whole-file run used FQFold at `d676895` on ten gzip inputs
-totaling 128.3 GB. All 40 combinations of file, requested worker count, and
-memory budget passed the FASTQ SHA-256 check. With Zstandard level 3, the
+The separate whole-file run on December 10, 2026 used FQFold at git
+`d676895` on ten gzip inputs totaling 128.3 GB. That binary predates FF v2
+1.0.0. Pack used Zstandard level 3. Unpack restored gzip at level 5. Each
+decoded restore had to match the original FASTQ SHA-256. All 40 combinations
+of file, requested worker count, and memory budget passed that check. The
 archives totaled 69.5 GB, or 54.2% of the original gzip size. At a 1 GiB
 budget, eight requested workers gave 1.61× the single-worker pack throughput
 and 3.78× the throughput when restoring gzip at level 5. Those speedups
 include regular-file I/O. The whole-file run measured FQFold pack and gzip
-restore.
+restore. The matching [prefix](../benchmark/results/prefix-1m/report.md) and
+[whole-file](../benchmark/results/full/report.md) reports are in the local
+gzip harness results. Current 1.0.0 defaults, plus-line normalization, and
+the 8-thread plain-FASTQ comparison are recorded in the sections above.

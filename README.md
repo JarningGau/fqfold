@@ -104,8 +104,9 @@ that version's plain FASTQ output into the current version's `pack`.
 
 ## Benchmark
 
-See the [benchmark report](docs/BENCHMARK.md) for the short-read comparison
-with SPRING and the earlier parameter sweeps.
+See the [benchmark report](docs/BENCHMARK.md) for the 8-thread comparison of
+FQFold 0.1.0, FQFold 1.0.0, SPRING and DSRC, the short-read follow-up, and
+the earlier parameter sweeps.
 
 ## Version log
 

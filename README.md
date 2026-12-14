@@ -1,7 +1,7 @@
 # FQFold
 
 FQFold is a portable Rust CLI for compressing short-read FASTQ. It writes
-streaming [FF v2 archives (`.ff`)](docs/FORMAT.md) and preserves full read
+streaming [FF v3 archives (`.ff`)](docs/FORMAT.md) and preserves full read
 names, sequences, quality scores, and read order.
 
 The field-splitting approach was inspired by the
@@ -11,7 +11,7 @@ The field-splitting approach was inspired by the
 
 - `pack` reads plain FASTQ, gzip, or BGZF and writes `.ff`.
 - `unpack` writes plain FASTQ or gzip-compressed FASTQ.
-- `audit` checks archive integrity and locates damaged ECC slices.
+- `audit` checks archive integrity and locates damaged slices and ECC metadata.
 - `repair` uses ECC to restore a damaged archive to a new file.
 
 Compression splits four-line FASTQ records into ID, sequence, and quality
@@ -31,12 +31,12 @@ PATH="$HOME/.cargo/bin:$PWD/.pixi/envs/default/bin:$PATH" \
   bash scripts/publish-dist.sh
 ```
 
-The script writes the FF v2 binary to `dist/fqfold-v<VERSION>-x86_64-linux`
+The script writes the binary to `dist/fqfold-v<VERSION>-x86_64-linux`
 using the Cargo workspace version.
 
 ```bash
-./dist/fqfold-v1.0.0-x86_64-linux --version
-./dist/fqfold-v1.0.0-x86_64-linux --help
+./dist/fqfold-v2.0.0-x86_64-linux --version
+./dist/fqfold-v2.0.0-x86_64-linux --help
 ```
 
 ## Usage
@@ -68,17 +68,24 @@ fqfold repair reads.ff -o reads.fixed.ff
 fqfold unpack reads.fixed.ff restored.fq.gz
 ```
 
-ECC is off by default. `--ecc` adds about 3.13% to large archives and covers
+ECC is off by default. `--ecc` adds about 3.14% to large archives and covers
 two damaged 64 KiB slices per stripe. Use `--ecc-parity 1` through
 `--ecc-parity 16` to choose a different budget, or `--ecc-parity 0` to
 disable ECC. Small archives can see higher relative overhead. ECC packing
 uses temporary disk space approximately equal to the ECC region. Set
 `TMPDIR` to a location with sufficient space if needed.
 
-`audit` exits with a nonzero status on damage. For a healthy archive packed
-without ECC, it verifies decoding and reports `no ECC`. Repair requires an
-ECC archive and a new output path, and leaves the source untouched. ECC
-covers localized corruption. Keep a second copy for whole-disk loss.
+`audit` exits with a nonzero status on damage, including when an intact copy
+of the ECC metadata is available for repair. For a healthy archive packed
+without ECC, it verifies decoding and reports `no ECC`. FF v3 keeps two
+copies of the locator and each checksum table, at least 64 KiB apart within
+each pair. Repair uses the surviving copy and fails if both copies are
+unusable or two valid copies disagree. Changing the file length prevents
+repair. Repair writes a new archive and leaves the source untouched.
+
+The current binary also reads, audits, and repairs FF v2 archives with
+their original ECC layout. Repack the restored FASTQ with `--ecc` to get
+the redundant metadata in FF v3. Keep a second copy for whole-disk loss.
 
 ### Recommended options
 
@@ -104,9 +111,9 @@ that version's plain FASTQ output into the current version's `pack`.
 
 ## Benchmark
 
-See the [benchmark report](docs/BENCHMARK.md) for the 8-thread comparison of
-FQFold 0.1.0, FQFold 1.0.0, SPRING and DSRC, the short-read follow-up, and
-the earlier parameter sweeps.
+The [benchmark report](docs/BENCHMARK.md) includes FF v3 ECC measurements,
+the 8-thread comparison of FQFold 0.1.0, FQFold 1.0.0, SPRING and DSRC, the
+short-read follow-up, and earlier parameter sweeps.
 
 ## Version log
 

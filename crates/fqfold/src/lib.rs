@@ -15,12 +15,19 @@ mod transform;
 mod varint;
 
 pub use ecc::{
-    AuditReport, DEFAULT_ECC_PARITY, DamagedStripe, MAX_ECC_PARITY, audit_archive, repair_archive,
+    AuditReport, DEFAULT_ECC_PARITY, DamagedStripe, MAX_ECC_PARITY, MetadataCopy, audit_archive,
+    repair_archive,
 };
 use ordered::process_ordered;
 
 const MAGIC: &[u8; 8] = b"FQFOLD\0\0";
-const FORMAT_VERSION: u32 = 2;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Version {
+    V2 = 2,
+    V3 = 3,
+}
+
+const FORMAT_VERSION: Version = Version::V3;
 const ECC_ENABLED: u32 = 1;
 const HEADER_BYTES: usize = 24;
 const ECC_HEADER_BYTES: usize = HEADER_BYTES + 12;
@@ -194,7 +201,7 @@ fn write_archive(
     opts: &CompressOptions,
 ) -> Result<(), FqFoldError> {
     out.write_all(MAGIC)?;
-    out.write_all(&FORMAT_VERSION.to_le_bytes())?;
+    out.write_all(&(FORMAT_VERSION as u32).to_le_bytes())?;
     out.write_all(&opts.block_records.to_le_bytes())?;
     out.write_all(&opts.zstd_level.to_le_bytes())?;
     let flags = if opts.ecc_parity == 0 { 0 } else { ECC_ENABLED };
@@ -446,6 +453,7 @@ fn gzip_member(plain: &[u8], level: u32) -> Result<Vec<u8>, FqFoldError> {
 
 struct ArchiveReader<R> {
     input: ProtectedReader<R>,
+    version: Version,
     parity: u32,
     totals: Option<(u64, u64)>,
 }
@@ -471,17 +479,33 @@ struct CompressedBlock {
     compressed: Vec<u8>,
 }
 
-fn read_header(input: &mut impl Read) -> Result<(u32, Option<ecc::Seal>), FqFoldError> {
+struct Header {
+    version: Version,
+    parity: u32,
+    seal: Option<ecc::Seal>,
+}
+
+fn read_header(input: &mut impl Read) -> Result<Header, FqFoldError> {
     let mut bytes = [0; ECC_HEADER_BYTES];
     input.read_exact(&mut bytes[..12])?;
-    let mut signature = &bytes[8..12];
-    if &bytes[..8] != MAGIC || read_u32(&mut signature)? != FORMAT_VERSION {
+    if &bytes[..8] != MAGIC {
         return Err(FqFoldError::UnsupportedFormat);
     }
+    let version = match read_u32(&mut &bytes[8..12])? {
+        2 => Version::V2,
+        3 => Version::V3,
+        _ => return Err(FqFoldError::UnsupportedFormat),
+    };
     input.read_exact(&mut bytes[12..HEADER_BYTES])?;
     let mut flags = &bytes[20..HEADER_BYTES];
     match read_u32(&mut flags)? {
-        0 => return Ok((0, None)),
+        0 => {
+            return Ok(Header {
+                version,
+                parity: 0,
+                seal: None,
+            });
+        }
         ECC_ENABLED => {}
         _ => return Err(corrupted("unknown FF header flags")),
     }
@@ -498,14 +522,23 @@ fn read_header(input: &mut impl Read) -> Result<(u32, Option<ecc::Seal>), FqFold
     }
     let mut seal = ecc::Seal::default();
     seal.update(&bytes);
-    Ok((parity, Some(seal)))
+    Ok(Header {
+        version,
+        parity,
+        seal: Some(seal),
+    })
 }
 
 impl<R: Read> ArchiveReader<R> {
     fn new(mut input: R) -> Result<Self, FqFoldError> {
-        let (parity, seal) = read_header(&mut input)?;
+        let Header {
+            version,
+            parity,
+            seal,
+        } = read_header(&mut input)?;
         Ok(Self {
             input: ProtectedReader { input, seal },
+            version,
             parity,
             totals: None,
         })
@@ -518,7 +551,10 @@ impl<R: Read> ArchiveReader<R> {
         if records == 0 {
             self.totals = Some((read_u64(&mut self.input)?, read_u64(&mut self.input)?));
             if let Some(seal) = self.input.seal.take() {
-                ecc::verify_tail(&mut self.input.input, seal.locator(self.parity))?;
+                ecc::verify_tail(
+                    &mut self.input.input,
+                    seal.locator(self.version, self.parity),
+                )?;
             }
             reject_trailing_bytes(&mut self.input.input)?;
             return Ok(None);

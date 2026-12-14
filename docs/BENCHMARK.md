@@ -1,5 +1,50 @@
 # FQFold benchmarks
 
+## FF v3 ECC metadata
+
+On December 14, 2026, we compared the static FQFold 1.0.0 and 2.0.0
+binaries on `ERR4169179_1.1M.fastq.gz` and `SRR10517906_1.1M.fastq.gz`
+from `data/benchmark-1M-subsets`. Both versions used level 6, four workers for
+pack and unpack, and two parity slices per stripe (`--ecc`). All commands
+were pinned to logical CPUs 0, 2, 4, and 6 on an Intel Core i9-13900K under
+WSL, with plain FASTQ, archives, restored files, and ECC temporary files on
+local ext4. Each phase ran three times per input and version with alternating
+version order. Wall times include file I/O and repair's output sync. GNU
+`time` measured peak resident memory. The timings reflect warm filesystem
+caches.
+
+For the damaged audit and repair, both versions had one byte flipped in
+the archive header and one in the first parity slice. The FF v3 trials also
+had a byte flipped in the EOF locator and the first redundant checksum
+table. Every restored FASTQ matched its input after plus-line normalization,
+and every repaired archive matched its original healthy archive byte for
+byte. Input staging, corruption injection, and SHA-256 checks ran outside
+the timings.
+
+| Input | Stripes | FF v2 bytes | FF v3 bytes | Added bytes | Increase over FF v2 |
+|---|---:|---:|---:|---:|---:|
+| ERR4169179_1 | 12 | 48,762,768 | 48,766,012 | 3,244 | 0.0067% |
+| SRR10517906_1 | 3 | 10,679,985 | 10,680,817 | 832 | 0.0078% |
+
+Pack and unpack throughput use plain FASTQ bytes divided by median wall
+time. Audit and repair use median wall time directly. Peak RSS is the highest
+of three trials for each phase.
+
+| Phase | ERR4169179_1 FF v2 | FF v3 | SRR10517906_1 FF v2 | FF v3 |
+|---|---:|---:|---:|---:|
+| Pack (MiB/s) | 542 | 549 | 500 | 478 |
+| Unpack (MiB/s) | 1,164 | 1,357 | 1,356 | 1,326 |
+| Healthy audit (ms) | 13.3 | 13.0 | 8.4 | 8.7 |
+| Damaged audit (ms) | 12.1 | 11.5 | 7.3 | 7.8 |
+| Repair (ms) | 84.2 | 75.2 | 30.0 | 29.4 |
+| Pack peak RSS (MiB) | 360.0 | 359.0 | 261.3 | 260.8 |
+| Unpack peak RSS (MiB) | 307.1 | 303.9 | 165.5 | 159.6 |
+| Audit peak RSS (MiB) | 5.7 | 5.7 | 5.7 | 5.7 |
+| Repair peak RSS (MiB) | 22.4 | 22.4 | 22.4 | 22.4 |
+
+For `SRR10517906_1`, the three FF v2 repair runs ranged from 29.4 to
+473.7 ms. The FF v3 repair runs ranged from 28.8 to 33.0 ms.
+
 ## FF v2 short-read comparison with SPRING
 
 On December 14, 2026, we retested the 24 short-read files in

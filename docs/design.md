@@ -25,10 +25,11 @@ standard input.
 - **Streaming I/O.** Support standard input and output for both compression and
   decompression. Provide plain or gzip-compressed FASTQ on output so compatible
   downstream tools can read from a pipe without an intermediate file on disk.
-- **Recovery from limited corruption.** FF v2 uses block checksums to detect
+- **Recovery from limited corruption.** FF v3 uses block checksums to detect
   corruption. Optional Reed–Solomon parity protects the on-disk header,
-  compressed blocks, and totals. A seekable audit locates damaged slices,
-  and repair reconstructs slices within each stripe's parity budget in a new
+  compressed blocks, and totals. Physically separated copies protect the
+  ECC locators and checksum tables. A seekable audit locates damage, and
+  repair restores metadata and slices within the recovery limits in a new
   archive.
 - **Easy adoption.** Provide a static Linux x86_64 CLI, release the source under
   the [MIT License](../LICENSE), and publish the [FF format](FORMAT.md).
@@ -39,7 +40,7 @@ Use the original `fastq.gz` files as the storage baseline. Archive percentage
 divides archive bytes by those original gzip bytes. The current 8-thread
 comparison times conversion between plain FASTQ and the archive; gzip decoding
 and SHA-256 checks run outside the timer and must be recorded when they are
-excluded. Verify that each FQFold 1.0.0 round trip preserves full read names,
+excluded. Verify that each FQFold round trip preserves full read names,
 sequences, qualities, and order, with plus lines normalized to `+\n`. When
 comparing another tool such as SPRING, DSRC, or NYX, record its revision,
 settings, and any staging or gzip processing in the timed path.

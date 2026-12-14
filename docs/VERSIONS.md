@@ -23,3 +23,13 @@ Initial release.
 - Raised the default memory budget to 2 GiB and added limits on block sizes
   and parallel work. The new binary reads FF v2 archives. Use FQFold 0.1.0
   to restore existing FF v1 archives.
+
+## 2.0.0 — 2026-12-14
+
+- Writes FF v3 archives. Optional ECC now stores two separated copies of the
+  locator and each stripe's checksum table. Audit reports metadata damage,
+  and repair reconstructs missing copies when the other copy is valid.
+- Reads, audits, and repairs existing FF v2 archives in their original
+  format. FF v3 archives require a version 3 reader.
+- Preserves full read names, sequences, quality scores, and read order.
+  Unpack reconstructs each plus line as `+\n`.

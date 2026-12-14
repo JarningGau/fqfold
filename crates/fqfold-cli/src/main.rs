@@ -60,7 +60,7 @@ enum Command {
         ecc_parity: Option<u32>,
     },
 
-    /// Check an FF archive and report damaged ECC stripes and slices
+    /// Check an FF archive and report damaged ECC metadata and slices
     Audit { input: PathBuf },
 
     /// Repair an ECC archive into a new file
@@ -188,6 +188,15 @@ fn run_audit(input: &Path) -> Result<()> {
     }
     let file = File::open(input).with_context(|| format!("open {}", input.display()))?;
     let report = audit_archive(file, |damage| {
+        if let Some(copy) = damage.damaged_table {
+            println!(
+                "stripe {}: {copy} ECC checksum table damaged (repairable metadata)",
+                damage.index
+            );
+        }
+        if damage.data_slices.is_empty() && damage.parity_slices.is_empty() {
+            return;
+        }
         let status = if damage.repairable {
             "repairable"
         } else {
@@ -203,6 +212,7 @@ fn run_audit(input: &Path) -> Result<()> {
         AuditReport::Ecc {
             total_stripes,
             damaged_stripes: 0,
+            damaged_locator: None,
             ..
         } => println!("audit ok ({total_stripes} ECC stripes)"),
         AuditReport::Ecc {
@@ -210,7 +220,11 @@ fn run_audit(input: &Path) -> Result<()> {
             damaged_stripes,
             damaged_slices,
             unrecoverable_stripes,
+            damaged_locator,
         } => {
+            if let Some(copy) = damaged_locator {
+                println!("{copy} ECC locator damaged (repairable metadata)");
+            }
             println!(
                 "{damaged_stripes} damaged stripes out of {total_stripes}, {damaged_slices} damaged slices, {unrecoverable_stripes} stripes over parity budget"
             );

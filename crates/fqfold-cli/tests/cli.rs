@@ -3,7 +3,7 @@ use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use fqfold::open_fastq_input;
+use fqfold::{fastq_input_reader, open_fastq_input};
 
 const FASTQ: &[u8] = b"@read1\nACGT\n+\nIIII\n";
 
@@ -61,7 +61,7 @@ fn packs_to_ff_and_unpacks_to_gzip() {
     assert_eq!(
         i32::from_le_bytes(archive[16..20].try_into().unwrap()),
         6,
-        "FF v1 header should record the default zstd level"
+        "FF header should record the default zstd level"
     );
     run(path, &["unpack", "reads.fq.ff", "reads.fq.gz"]);
 
@@ -79,6 +79,12 @@ fn packs_to_ff_and_unpacks_to_gzip() {
 
 const SLICE_BYTES: usize = 64 * 1024;
 const STRIPE_BYTES: usize = 64 * SLICE_BYTES;
+const LOCATOR_BYTES: usize = 28;
+
+fn protected_len(archive: &[u8]) -> usize {
+    let locator = &archive[archive.len() - LOCATOR_BYTES..];
+    u64::from_le_bytes(locator[8..16].try_into().unwrap()) as usize
+}
 
 #[test]
 fn audits_and_repairs_damaged_stripes_without_touching_source() {
@@ -106,14 +112,15 @@ fn audits_and_repairs_damaged_stripes_without_touching_source() {
     run(path, &["audit", "good.ff"]);
 
     let original = fs::read(path.join("good.ff")).unwrap();
-    let locator = &original[original.len() - 28..];
-    let protected_len = u64::from_le_bytes(locator[8..16].try_into().unwrap()) as usize;
+    let protected_len = protected_len(&original);
     assert!(protected_len > STRIPE_BYTES + SLICE_BYTES);
     let mut damaged = original.clone();
     damaged[0] ^= 1; // Header and data slice 0.
     damaged[SLICE_BYTES..2 * SLICE_BYTES].fill(0);
     damaged[STRIPE_BYTES + 99] ^= 1;
-    let second_stripe_parity = protected_len + (67 * 4 + 2 * SLICE_BYTES) + 67 * 4;
+    let table_bytes = 67 * 4;
+    let second_stripe_parity =
+        protected_len + LOCATOR_BYTES + (2 * table_bytes + 2 * SLICE_BYTES) + table_bytes;
     damaged[second_stripe_parity + 99] ^= 1;
     fs::write(path.join("bad.ff"), &damaged).unwrap();
 
@@ -150,6 +157,144 @@ fn audits_and_repairs_damaged_stripes_without_touching_source() {
     assert!(String::from_utf8_lossy(&failure.stderr).contains("exceeds parity budget"));
     assert!(!path.join("unrecoverable.ff").exists());
     assert_eq!(fs::read(path.join("bad.ff")).unwrap(), damaged);
+}
+
+#[test]
+fn audits_and_repairs_ecc_metadata_with_one_parity_slice() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let input = b"@read1\r\nACGT\r\n+ optional name\r\nIIII\r\n";
+    let restored = b"@read1\r\nACGT\r\n+\nIIII\r\n";
+    fs::write(path.join("reads.fq"), input).unwrap();
+    run(path, &["pack", "--ecc-parity", "1", "reads.fq", "good.ff"]);
+    let original = fs::read(path.join("good.ff")).unwrap();
+    let primary_locator = original.len() - LOCATOR_BYTES;
+    let redundant_locator = protected_len(&original);
+    let primary_table = redundant_locator + LOCATOR_BYTES;
+    let parity = primary_table + 66 * 4;
+    let redundant_table = parity + SLICE_BYTES;
+    assert_eq!(primary_locator, redundant_table + 66 * 4);
+
+    for (ranges, messages) in [
+        (
+            vec![(primary_locator, original.len())],
+            vec!["primary ECC locator damaged"],
+        ),
+        (
+            vec![(redundant_locator, primary_table)],
+            vec!["redundant ECC locator damaged"],
+        ),
+        (
+            vec![(primary_table, parity)],
+            vec!["primary ECC checksum table damaged"],
+        ),
+        (
+            vec![(redundant_table, primary_locator)],
+            vec!["redundant ECC checksum table damaged"],
+        ),
+        (
+            vec![
+                (0, 12),
+                (primary_table, parity),
+                (primary_locator, original.len()),
+            ],
+            vec![
+                "data slices [0]",
+                "primary ECC locator damaged",
+                "primary ECC checksum table damaged",
+            ],
+        ),
+        (
+            vec![(redundant_locator - 16, parity)],
+            vec![
+                "data slices [0]",
+                "redundant ECC locator damaged",
+                "primary ECC checksum table damaged",
+            ],
+        ),
+        (
+            vec![(original.len() - SLICE_BYTES, original.len())],
+            vec![
+                "parity slices [0]",
+                "primary ECC locator damaged",
+                "redundant ECC checksum table damaged",
+            ],
+        ),
+    ] {
+        let mut damaged = original.clone();
+        for (start, end) in ranges {
+            for byte in &mut damaged[start..end] {
+                *byte ^= 0xff;
+            }
+        }
+        fs::write(path.join("bad.ff"), &damaged).unwrap();
+        let audit = invoke(path, &["audit", "bad.ff"]);
+        assert!(!audit.status.success());
+        let report = String::from_utf8(audit.stdout).unwrap();
+        for message in messages {
+            assert!(report.contains(message), "{message}: {report}");
+        }
+        let unpack = invoke(path, &["unpack", "bad.ff", "invalid.fq"]);
+        assert!(!unpack.status.success());
+        assert!(!path.join("invalid.fq").exists());
+        run(path, &["repair", "bad.ff", "-o", "fixed.ff"]);
+        assert_eq!(fs::read(path.join("fixed.ff")).unwrap(), original);
+        assert_eq!(fs::read(path.join("bad.ff")).unwrap(), damaged);
+        run(path, &["audit", "fixed.ff"]);
+        run(path, &["unpack", "fixed.ff", "restored.fq"]);
+        assert_eq!(fs::read(path.join("restored.fq")).unwrap(), restored);
+        fs::remove_file(path.join("fixed.ff")).unwrap();
+        fs::remove_file(path.join("restored.fq")).unwrap();
+    }
+
+    for (offsets, message) in [
+        ([primary_locator, redundant_locator], "both ECC locators"),
+        ([primary_table, redundant_table], "both ECC checksum tables"),
+    ] {
+        let mut damaged = original.clone();
+        for offset in offsets {
+            damaged[offset] ^= 1;
+        }
+        fs::write(path.join("bad.ff"), &damaged).unwrap();
+        for args in [
+            &["audit", "bad.ff"][..],
+            &["repair", "bad.ff", "-o", "unrecoverable.ff"][..],
+        ] {
+            let result = invoke(path, args);
+            assert!(!result.status.success());
+            let error = String::from_utf8_lossy(&result.stderr);
+            assert!(error.contains(message), "{error}");
+        }
+        assert!(!path.join("unrecoverable.ff").exists());
+        assert_eq!(fs::read(path.join("bad.ff")).unwrap(), damaged);
+    }
+}
+
+#[test]
+fn audits_unpacks_and_repairs_a_published_ff_v2_archive() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    // FQFold 1.0.0 packed this record with --ecc-parity 1.
+    let fixture = include_bytes!("fixtures/ff-v2-ecc.ff.gz");
+    let mut original = Vec::new();
+    fastq_input_reader(fixture.as_slice(), true)
+        .unwrap()
+        .read_to_end(&mut original)
+        .unwrap();
+    assert_eq!(&original[8..12], &2_u32.to_le_bytes());
+    fs::write(path.join("legacy.ff"), &original).unwrap();
+    run(path, &["audit", "legacy.ff"]);
+    run(path, &["unpack", "legacy.ff", "restored.fq"]);
+    assert_eq!(
+        fs::read(path.join("restored.fq")).unwrap(),
+        b"@legacy\r\nACGT\r\n+\nIIII\r\n"
+    );
+
+    let mut damaged = original.clone();
+    damaged[0] ^= 1;
+    fs::write(path.join("legacy-damaged.ff"), &damaged).unwrap();
+    run(path, &["repair", "legacy-damaged.ff", "-o", "fixed.ff"]);
+    assert_eq!(fs::read(path.join("fixed.ff")).unwrap(), original);
 }
 
 #[test]

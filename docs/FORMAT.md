@@ -5,9 +5,10 @@ Each block is an independent zstd frame. Fixed-width integers are little-endian.
 
 ## 1. Format version
 
-Writers emit version 2. Readers MUST reject any other version and any
-unknown header or block flags. Gzip wrapping of input or output is outside
-the archive. Each restored record includes a generated `+\n` line.
+Writers emit version 3. Readers support versions 2 and 3 and MUST reject
+unknown versions and unknown header or block flags. Version 3 changes the
+ECC layout only. Gzip wrapping of input or output is outside the archive.
+Each restored record includes a generated `+\n` line.
 
 ## 2. Magic number
 
@@ -20,12 +21,12 @@ Every archive begins with this 8-byte signature.
 Readers MUST identify FF by the signature. `.ff` is the conventional filename
 extension.
 
-## 3. Version 2 layout
+## 3. Archive layout
 
 ```text
 [header 24 bytes, or 36 with ECC]
   magic[8]
-  version_u32          = 2
+  version_u32          = 3      // also accept 2 with the layout in section 8.3
   block_records_u32    // encoder hint: target records per block (informational)
   zstd_level_i32       // encoder hint: zstd level used (informational)
   flags_u32            // bit 0: ECC_ENABLED
@@ -47,8 +48,9 @@ extension.
   total_plain_bytes_u64
 
 if ECC_ENABLED:
+  [redundant ECC locator 28 bytes]
   [ECC stripe entry]*
-  [ECC locator 28 bytes]
+  [primary ECC locator 28 bytes]
 ```
 
 Notes:
@@ -57,7 +59,7 @@ Notes:
   not require them to match block contents.
 - A record count of zero marks the start of the totals. The stream MUST end
   immediately after the totals for archives without ECC, or after the ECC
-  locator for archives with ECC.
+  primary locator for archives with ECC.
 - ECC is optional. With flags zero, both the geometry fields in the header and
   the ECC region are absent.
 - `records` MUST be at most 256,000. A block may restore at most 56 MiB.
@@ -74,7 +76,7 @@ Notes:
 
 With zero FASTQ records, the header is followed immediately by totals with
 `total_records = 0` and `total_plain_bytes = 0`. An empty ECC archive still
-contains one stripe entry and a locator.
+contains one stripe entry and both locators in version 3.
 
 ## 4. Uncompressed block container
 
@@ -301,54 +303,90 @@ Each stripe has the configured number of Reed–Solomon parity slices of
 with its default rate, using data slices in file order. Parity slices are
 stored in encoder index order.
 
-### 8.2 ECC region
+### 8.2 Version 3 ECC region
 
-The ECC region starts at the end of the protected region. Stripe entries
-are laid out in stripe order, starting at index zero. All CRC fields use
+The ECC region starts at the end of the protected region with the redundant
+locator. Stripe entries follow in stripe order, starting at index zero.
+The primary locator ends at EOF. All CRC fields use
 CRC-32/ISO-HDLC (the same CRC polynomial and parameters used by gzip).
 
 ```text
 [stripe entry]
+  primary_table[table_size]
+  parity[parity_slices][65536]
+  redundant_table[table_size]
+
+[checksum table]
   data_crc32[64]                   // CRC per zero-padded data slice
   parity_crc32[parity_slices]      // CRC per full parity slice
   table_crc32_u32                  // CRC of the two arrays as stored
-  parity[parity_slices][65536]
 
 [locator 28 bytes]
-  magic[8]                         = "FFECC1\0\0"
-  protected_len_u64                // bytes from offset 0 up to the first stripe entry
+  magic[8]                         = "FFECC2\0\0"
+  protected_len_u64                // bytes from offset 0 through the end of the totals
   parity_slices_u32                // must match the archive header
   protected_crc32_u32              // CRC over the complete protected region
   locator_crc32_u32                // CRC of the preceding 24 locator bytes
 ```
 
-The number of entries is `ceil(protected_len / 4194304)`. The stored entry
-size is `4 * (65 + parity_slices) + 65536 * parity_slices`. Entry `i` begins
-at `protected_len + i * entry_size`. The locator must be at EOF and its size
-calculation must match the actual file length.
+Both locators have identical bytes. A stripe's two tables also have identical
+bytes. Each pair of tables and the pair of locators have at least 65,536
+intervening bytes, even with one parity slice. A contiguous overwrite of at
+most 65,536 bytes cannot hit both copies of the same metadata. The affected
+data and parity slices still count toward their stripe's recovery budget.
 
-### 8.3 Validation and repair
+The table size is `4 * (65 + parity_slices)` bytes. The entry size is
+`2 * table_size + 65536 * parity_slices` bytes. There are
+`ceil(protected_len / 4194304)` entries, and entry `i` begins at
+`protected_len + 28 + i * entry_size`. The file length must equal
+`protected_len + entry_count * entry_size + 56`.
 
-- Streaming unpack validates the zstd frames, decoded totals, ECC table
-  and parity CRCs, locator, and CRC of the protected bytes. It can emit
-  FASTQ before reaching the end of the archive. Callers using stdout must
-  check the command's exit status.
-- A seekable reader can find the ECC region using the locator even if the
-  archive header is damaged. Audit checks each on-disk data and parity
-  slice. It reports stripe and slice indices starting at zero, with separate
-  data and parity indices. If slices match, audit also checks the protected
+To find the redundant locator independently of the header and primary
+locator, subtract 56 from the file length to obtain `B`. For each of the 16
+supported parity counts, compute `n = ceil(B / (4194304 + entry_size))` and
+`L = B - n * entry_size`. Probe offset `L` if `L >= 56` and
+`ceil(L / 4194304) == n`. A valid candidate must have the version 3
+locator magic, a matching CRC, the probed length and parity, and geometry
+that accounts for the complete file length.
+
+### 8.3 Version 2 ECC region
+
+Version 2 uses one table immediately before each stripe's parity slices
+and a single locator at EOF with magic `FFECC1\0\0`. The entry size is
+`table_size + 65536 * parity_slices`. Entry `i` begins at
+`protected_len + i * entry_size`, and the file length must equal
+`protected_len + entry_count * entry_size + 28`. The table fields, locator
+fields, and Reed–Solomon encoding otherwise follow sections 8.1 and 8.2.
+A damaged version 2 locator or table prevents repair.
+
+### 8.4 Validation and repair
+
+- Streaming unpack validates the zstd frames, decoded totals, all copies of
+  the ECC metadata, parity CRCs, and CRC of the protected bytes. Unpack
+  rejects damaged metadata and may emit FASTQ before reaching the end of
+  the archive. Callers using stdout must check the command's exit status.
+- Audit and repair use the intact copy if the other is unreadable, fails its
+  CRC, or, for a locator, has invalid geometry. When two valid copies
+  disagree, both copies are unusable, or multiple valid redundant locator
+  candidates are found, audit and repair fail explicitly. Repair requires
+  the original file length.
+- Audit reports damaged metadata copies along with affected stripes and
+  slices. Stripe and slice indices start at zero, with separate data and
+  parity indices. If data slices match, audit also checks the protected
   region CRC.
 - Each mismatched or unreadable slice uses one slot of the stripe's parity
   budget. Repair reconstructs missing data and regenerates missing parity,
-  checks recovered CRCs, and writes to a new file only. The checksum tables
-  and locator must be readable and pass their CRCs for repair.
-- The default of two parity slices adds about 3.13% per full stripe, plus one
-  locator per file. A short final stripe uses the same ECC entry size as a
-  full stripe, so very small archives incur a larger relative overhead.
+  verifies the reconstructed slices and the protected-region CRC, and
+  regenerates the metadata in a new file with the original format version.
+  Metadata replacement uses no parity slots.
+- The default of two parity slices adds about 3.14% per full stripe, plus 56
+  bytes per archive. Compared with version 2 ECC, the additional cost is
+  268 bytes per stripe and 28 bytes per archive at default parity. A short
+  final stripe uses a full ECC entry.
 
 ## 9. Conformance checklist for alternate implementations
 
-An FF v2 decoder meets the following requirements.
+An FF decoder meets the following requirements.
 
 1. Rejects an invalid signature, version, or block flag.
 2. Reads the header, blocks, totals, and any ECC region as specified.
@@ -356,7 +394,7 @@ An FF v2 decoder meets the following requirements.
 4. Validates the totals and rejects trailing bytes.
 5. For ECC archives, verifies the protected bytes and ECC region.
 
-An FF v2 writer emits archives that meet these rules and uses only the flags
+An FF v3 writer emits archives that meet these rules and uses only the flags
 defined in this specification.
 
 ## 10. Document history
@@ -365,3 +403,4 @@ defined in this specification.
 |------|--------|
 | 2026-12-10 | FF v1 specifies the streaming archive with optional stripe ECC. |
 | 2026-12-14 | FF v2 omits the plus stream and adds ID, sequence, and quality transforms. |
+| 2026-12-14 | FF v3 adds redundant ECC locators and per-stripe checksum tables. |

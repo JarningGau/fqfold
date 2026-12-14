@@ -12,7 +12,7 @@
   - 外置硬盘冷备份普遍缺乏单文件级的抗坏道与恢复机制。
 - [ ] 在引言/讨论中坦诚说明 FQFold 受 NYX 分流思想启发，并清晰界定差异化贡献：
   - 无需预训练模型，采用自研轻量 Rust + zstd 流水线；
-  - 公开透明的 FF v2 二进制规范（`docs/FORMAT.md`）；
+  - 公开透明的 FF v3 二进制规范（`docs/FORMAT.md`）；
   - 零依赖静态 Linux 二进制与有界内存的流式 `.fq.gz` 替代。1.0.0 在 8 线程短读长对比中峰值约 646–654 MiB RSS，ONT 压缩峰值 734 MiB；
   - 内置 Reed–Solomon 条带 ECC（`audit` / `repair`）抗冷盘坏道能力。
 
